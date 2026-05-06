@@ -45,11 +45,12 @@ class RallyAnalyzer:
         """
         rallies = []
         active_start_time = None
+        temp_ball_confs = []  # <--- 必须在此处初始化，否则下方 .append 会报错
         
         # --- 动态阈值计算 ---
         still_threshold_frames = int(2.0 * fps)    # 2秒静止判定
         grace_threshold_frames = int(0.33 * fps)   # 约0.33秒的人员丢失容错 (原10帧@30fps)
-        look_ahead_frames = int(1.4 * fps)         # 1.2秒的死球观察期 
+        look_ahead_frames = int(2 * fps)         # 2秒的死球观察期 
         
         # 内部计数器重置
         self.player_still_frames = 0
@@ -61,9 +62,11 @@ class RallyAnalyzer:
             ball_pos = event['ball_pos']
             ball_speed = event.get('ball_speed', 0)
             t = event['time']
+            ball_conf = event.get('ball_conf', 0)
+
 
             # --- 1. 球员静止判定 (逻辑优化) ---
-            if player_count >= 2:
+            if player_count >= 4:
                 self.player_still_frames += 1
                 self.player_lost_grace = 0 
             else:
@@ -85,6 +88,7 @@ class RallyAnalyzer:
                 if ball_pos and ball_speed > 15: 
                     self.current_state = self.STATE_ACTIVE
                     active_start_time = t - 1.0 # 包含 1s 准备动作
+                    temp_ball_confs = []
                     # print(f"[Debug] {t:.2f}s: State -> ACTIVE (Serve Detected)")
                 
                 elif self.player_still_frames == 0:
@@ -92,17 +96,39 @@ class RallyAnalyzer:
 
             # ACTIVE -> IDLE: 判定回合结束[cite: 8]
             elif self.current_state == self.STATE_ACTIVE:
-                # 判定死球：未来一段时间内基本没球[cite: 8]
+                # 记录当前帧置信度到缓冲区
+                # 注意：这里假设你在循环开始处已经获取了 ball_conf = event.get('ball_conf', 0)
+                temp_ball_confs.append(ball_conf)
+
+                # 判定死球：未来一段时间内基本没球
                 if ball_pos is None or ball_speed < 2:
-                    # 使用基于 FPS 的观察长度[cite: 8]
+                    # 使用基于 FPS 的观察长度，规避高远球出画
                     if self._check_ball_lost(video_events, i, duration=look_ahead_frames):
                         end_time = t + 0.5 
+                        duration = end_time - active_start_time
                         
-                        if end_time - active_start_time > 1.5:
-                            rallies.append(ClipSegment(active_start_time, end_time, score=1.0))
-                        
+                        if duration > 4: # 回合时长大于4秒才进入筛选
+                            # 1. 提取回合内所有非零置信度（规避高远球出画导致的0分母）
+                            positive_confs = [c for c in temp_ball_confs if c > 0]
+                            
+                            if positive_confs:
+                                # 2. 计算有效视觉质量（基于统计图主峰，建议门限 0.75）
+                                visual_quality_avg = sum(positive_confs) / len(positive_confs)
+                                # 3. 计算视觉存在率（确保轨迹连贯，建议门限 0.35）
+                                visual_presence_rate = len(positive_confs) / len(temp_ball_confs)
+
+                                # 综合判定：排除暗光下的低置信度噪点
+                                if visual_quality_avg >= 0.75 and visual_presence_rate >= 0.35:
+                                    # 将计算出的质量均值作为该回合的 score
+                                    rallies.append(ClipSegment(active_start_time, end_time, score=visual_quality_avg))
+                                else:
+                                    # 调试信息：可在控制台观察为何某些回合被过滤
+                                    print(f"Rally Rejected: Duration {duration:.1f}s, Quality {visual_quality_avg:.2f}, Presence {visual_presence_rate:.2f}")
+
+                        # 状态重置与缓冲区清理
                         self.current_state = self.STATE_IDLE
                         self.player_still_frames = 0
+                        temp_ball_confs = [] # 必须清空，防止影响下一个回合
         
         return self._merge_overlapping_rallies(rallies)
         

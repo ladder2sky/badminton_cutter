@@ -1,10 +1,10 @@
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import cv2
 import numpy as np
 import os
+from config.settings import MODEL_INPUT_WIDTH, MODEL_INPUT_HEIGHT, BALL_CONFIDENCE_THRESHOLD
 
 class ConvBlock(nn.Module):
     def __init__(self, in_channels, out_channels, kernel_size=3, padding=1):
@@ -104,11 +104,11 @@ class TrackNet(nn.Module):
         return x
 
 class ShuttlecockTracker:
-    def __init__(self, model_path=None, device='cpu', confidence_threshold=0.2):
+    def __init__(self, model_path=None, device='cpu', confidence_threshold=None):
         self.device = torch.device(device)
         self.model = TrackNet().to(self.device)
         self.model.eval()
-        self.confidence_threshold = confidence_threshold
+        self.confidence_threshold = confidence_threshold if confidence_threshold is not None else BALL_CONFIDENCE_THRESHOLD
         
         if model_path:
             try:
@@ -132,7 +132,7 @@ class ShuttlecockTracker:
 
         # 1. 记录原始尺寸和模型目标尺寸
         orig_h, orig_w = frame.shape[:2]
-        target_w, target_h = 512, 288
+        target_w, target_h = MODEL_INPUT_WIDTH, MODEL_INPUT_HEIGHT
         
         # 2. 图像预处理
         # Convert BGR to RGB
@@ -170,7 +170,7 @@ class ShuttlecockTracker:
         # 1. 使用 Softmax 将输出转为概率分布 (沿通道维度)
         probs = torch.softmax(output, dim=1) # (1, 256, 288, 512)
         
-        # 2. 我们关注代表“球”的特征层。
+        # 2. 我们关注代表"球"的特征层。
         # 在该模型中，通常索引越高代表越接近球心。
         # 我们取概率加权后的均值，或者直接取除背景外(索引>0)的最大概率映射
         # 这里采用一种更鲁棒的方法：提取背景层(index 0)的相反面

@@ -4,6 +4,10 @@ import torch.nn.functional as F
 import cv2
 import numpy as np
 import collections
+import sys
+import os
+sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from config.settings import Settings
 import torch
 import torch.nn as nn
 
@@ -161,7 +165,7 @@ class BackgroundExtractor:
             cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
             ret, frame = cap.read()
             if ret:
-                frames.append(cv2.resize(frame, (512, 288)))
+                frames.append(cv2.resize(frame, (Settings.MODEL_INPUT_WIDTH, Settings.MODEL_INPUT_HEIGHT)))
         cap.release()
         
         # 取中值：人会消失，边线被保留[cite: 3]
@@ -169,17 +173,18 @@ class BackgroundExtractor:
 
     def get_residual(self, frame):
         # 将当前帧减去背景，白色边线会变黑，移动的白球会变亮
-        resized = cv2.resize(frame, (512, 288))
+        resized = cv2.resize(frame, (Settings.MODEL_INPUT_WIDTH, Settings.MODEL_INPUT_HEIGHT))
         diff = cv2.absdiff(resized, self.background)
         return diff 
     
 class ShuttlecockTrackerV3:
-    def __init__(self, model_path, video_path, device='cuda', confidence_threshold=0.6):
+    def __init__(self, model_path, video_path, device='cuda', confidence_threshold=None):
         self.device = torch.device(device)
-        self.confidence_threshold = confidence_threshold
+        self.confidence_threshold = confidence_threshold if confidence_threshold is not None else Settings.BALL_CONFIDENCE_THRESHOLD
         self.pos_history = collections.deque(maxlen=10) # 存储最近5帧的真实坐标
         # 修正：参数名改为 in_dim 以匹配你的 TrackNetV3 类定义
-        self.model = TrackNetV3(in_dim=27, out_dim=8).to(self.device)
+        # 注意：in_dim=27 (9帧*3通道), out_dim=8 是 TrackNetV3 模型架构固定参数
+        self.model = TrackNetV3(in_dim=Settings.TRACKNETV3_IN_DIM, out_dim=Settings.TRACKNETV3_OUT_DIM).to(self.device)
         
         # 加载权重
         checkpoint = torch.load(model_path, map_location=self.device)
@@ -210,19 +215,22 @@ class ShuttlecockTrackerV3:
 
         orig_h, orig_w = frame.shape[:2]
         
-        # 1. 预处理：缩放到模型标准尺寸 (512, 288)
-        resized = cv2.resize(frame, (512, 288))
+        # 1. 预处理：缩放到模型标准尺寸
+        target_w, target_h = Settings.MODEL_INPUT_WIDTH, Settings.MODEL_INPUT_HEIGHT
+        resized = cv2.resize(frame, (target_w, target_h))
         
         # 2. 归一化 (0-255 -> 0-1)
         img_norm = resized.astype(np.float32) / 255.0
         
         # 3. 维护 9 帧滑动窗口 (27通道要求 9 帧 RGB)
+        # TrackNetV3 固定需要 9 帧输入 (9*3=27通道)
+        tracknetv3_frames = Settings.TRACKNETV3_INPUT_FRAMES
         self.frame_buffer.append(img_norm)
-        if len(self.frame_buffer) > 9:
+        if len(self.frame_buffer) > tracknetv3_frames:
             self.frame_buffer.pop(0)
             
-        # 如果缓冲区没满 9 帧，无法进行推理
-        if len(self.frame_buffer) < 9:
+        # 如果缓冲区没满，无法进行推理
+        if len(self.frame_buffer) < tracknetv3_frames:
             return None, 0.0, 0.0
 
         # 4. 构造 27 通道输入
@@ -238,9 +246,9 @@ class ShuttlecockTrackerV3:
             y_idx, x_idx = np.unravel_index(np.argmax(heatmap), heatmap.shape)
             confidence = float(heatmap[y_idx, x_idx])
             
-            # 将坐标从 512x288 映射回视频原始尺寸
-            cx = int(x_idx * orig_w / 512)
-            cy = int(y_idx * orig_h / 288)
+            # 将坐标从模型尺寸映射回视频原始尺寸
+            cx = int(x_idx * orig_w / target_w)
+            cy = int(y_idx * orig_h / target_h)
 
             speed = 0.0
             current_pos = (cx, cy)

@@ -20,6 +20,20 @@ from typing import List, Dict
 # 添加项目根目录到 python path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
+# 导入统一配置
+from config.settings import (
+    INFERENCE_SIZE,
+    FRAME_SKIP_INTERVAL,
+    SHUTTLECOCK_LOSS_TIMEOUT,
+    MIN_CLIP_DURATION,
+    SCORE_HIT_WEIGHT,
+    SCORE_DURATION_WEIGHT,
+    SCORE_AUDIO_WEIGHT,
+    SCORE_HIT_NORMALIZER,
+    SCORE_DURATION_NORMALIZER,
+    SCORE_THRESHOLD
+)
+
 from src.ai_engine.player_detector import PlayerDetector
 from src.ai_engine.tracknet import ShuttlecockTracker
 from src.ai_engine.tracknetv3 import ShuttlecockTrackerV3 # 导入 V3 类
@@ -31,12 +45,33 @@ from src.utils.static_filter import StaticFilter
 import argparse
 import collections
 
+def parse_time(value):
+    """
+    解析时间字符串为秒数。
+    支持格式：
+    - H:MM:SS (如 3:20:25 = 3小时20分25秒 = 12025秒)
+    - MM:SS (如 19:20 = 19分20秒 = 1160秒)
+    - 纯数字 (如 45 = 45秒, 90 = 90秒即1分30秒)
+    """
+    if ':' in value:
+        parts = value.split(':')
+        if len(parts) == 3:  # H:MM:SS
+            return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+        elif len(parts) == 2:  # MM:SS
+            return int(parts[0]) * 60 + float(parts[1])
+        else:
+            raise argparse.ArgumentTypeError(f"无效的时间格式: {value}")
+    else:
+        return float(value)  # 纯秒数
+
 class BadmintonCutterEngine:
     def __init__(self, video_path, output_dir, use_gpu=False, max_frames=None, start_time=0, end_time=None,
-                  camera_pos='center', skip_frames=0, generate_video=False, save_screenshots=False,
-                  model_version=1):
+                   camera_pos='center', skip_frames=0, generate_video=False, save_screenshots=False,
+                   model_version=1, debug=False):
         self.video_path = video_path
-        self.output_dir = output_dir
+        self.debug = debug
+        # 输出目录统一放在项目根目录下的 ./output/{output_dir}
+        self.output_dir = os.path.join("output", output_dir)
         self.use_gpu = use_gpu
         self.max_frames = max_frames
         self.start_time = start_time
@@ -47,17 +82,17 @@ class BadmintonCutterEngine:
         self.save_screenshots = save_screenshots
         self.model_version = model_version
         
-        if not os.path.exists(output_dir):
-            os.makedirs(output_dir)
+        if not os.path.exists(self.output_dir):
+            os.makedirs(self.output_dir)
             
-        if self.save_screenshots:
-            self.screenshot_dir = os.path.join(output_dir, "debug_screenshots")
+        if self.debug and self.save_screenshots:
+            self.screenshot_dir = os.path.join(self.output_dir, "debug_screenshots")
             if not os.path.exists(self.screenshot_dir):
                 os.makedirs(self.screenshot_dir)
 
-        # 配置参数
-        self.inference_size = (640, 360) # 推理分辨率
-        self.frame_interval = 3 if not use_gpu else 1 # 跳帧策略
+        # 配置参数 (从 config/settings.py 读取)
+        self.inference_size = INFERENCE_SIZE  # 推理分辨率
+        self.frame_interval = FRAME_SKIP_INTERVAL  # 跳帧策略
         
         # 0. 初始化模块
         device_str = 'cuda' if use_gpu else 'cpu'
@@ -83,7 +118,7 @@ class BadmintonCutterEngine:
         self.audio_analyzer = AudioAnalyzer(video_path) 
         self.rally_analyzer = RallyAnalyzer(config={})
         self.static_filter = StaticFilter()
-        self.frame_interval = 3  # 每3帧检测一次运动员
+        self.frame_interval = FRAME_SKIP_INTERVAL if not use_gpu else 1  # 跳帧策略
         
     def run(self):
         start_time_total = time.time()
@@ -95,18 +130,20 @@ class BadmintonCutterEngine:
             print("[Engine] Analyzing audio events for V1...")
             hit_events = self.audio_analyzer.detect_hits()
             cheer_events = self.audio_analyzer.detect_cheers()
-            
-        self.rally_analyzer.initialize_debug_writer("debug_frames.csv", hit_events)
-        
+
         # 2. 视频分析 (使用已有的 frame_gen 逻辑)
         frame_gen = self.processor.get_frame_generator()
         fps = self.processor.fps
-        
-        # 初始化预览视频写入
-        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-        out_path = os.path.join(self.output_dir, "debug_preview.mp4")
-        out_writer = cv2.VideoWriter(out_path, fourcc, fps, self.inference_size)
-        
+
+        # 初始化预览视频写入 (仅 debug 模式)
+        out_writer = None
+        out_path = None
+        if self.debug:
+            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+            out_path = os.path.join(self.output_dir, "debug_preview.mp4")
+            out_writer = cv2.VideoWriter(out_path, fourcc, fps, self.inference_size)
+            self.rally_analyzer.initialize_debug_writer(os.path.join(self.output_dir, "debug_frames.csv"), hit_events)
+
         video_events = [] 
         processed_count = 0
 
@@ -140,14 +177,14 @@ class BadmintonCutterEngine:
                     "player_count": player_count
                 }
                 video_events.append(event_data)
-                # --- 新增：将这一帧的数据实时写入 CSV ---
-                self.rally_analyzer.write_debug_frame(event_data) 
-                
-                # 绘制预览图 (可选)
-                debug_frame = self.detector.draw_detections(small_frame, raw_detections)
-                if ball_pos:
-                    cv2.circle(debug_frame, ball_pos, 5, (0, 0, 255), -1)
-                out_writer.write(debug_frame)
+
+                # 仅 debug 模式才写入 CSV 和预览视频
+                if self.debug:
+                    self.rally_analyzer.write_debug_frame(event_data)
+                    debug_frame = self.detector.draw_detections(small_frame, raw_detections)
+                    if ball_pos:
+                        cv2.circle(debug_frame, ball_pos, 5, (0, 0, 255), -1)
+                    out_writer.write(debug_frame)
 
                 processed_count += 1
                 if processed_count % 100 == 0:
@@ -155,12 +192,14 @@ class BadmintonCutterEngine:
 
         except Exception as e:
             print(f"Error during processing: {e}")
-        
-        # --- 释放资源 (这就是你 159, 160 行该待的地方) ---
-        out_writer.release()
+
+        # --- 释放资源 ---
+        if out_writer is not None:
+            out_writer.release()
         self.processor.release()
-        self.rally_analyzer.close_debug_writer()
-        
+        if self.debug:
+            self.rally_analyzer.close_debug_writer()
+
         # 3. 综合决策
         print(f"[Engine] Analyzing rallies using V{self.model_version} logic...")
 
@@ -179,7 +218,10 @@ class BadmintonCutterEngine:
         if args.generate_video and rallies:
             clips_data = [(r.start_time, r.end_time) for r in rallies]
             cutter = VideoCutter(self.video_path, self.output_dir)
-            cutter.cut_and_merge(clips_data, "highlights.mp4")
+            if args.merge_clips:
+                cutter.cut_and_merge(clips_data, "highlights.mp4")
+            else:
+                cutter.cut_separate_clips(clips_data)
             
         total_time = time.time() - start_time_total
         print(f"Complete. Time: {total_time:.2f}s. Preview: {out_path}")
@@ -210,28 +252,38 @@ if __name__ == "__main__":
     parser.add_argument("--preview", action="store_true", default=True, help="Generate debug preview video")
     parser.add_argument("--max-frames", type=int, default=None, help="Max frames to process")
     parser.add_argument("--skip-frames", type=int, default=0, help="Skip frames at start")
-    parser.add_argument("--start-time", type=float, default=0.0, help="Start time in seconds (e.g., --start-time 60.0 to skip first 60 seconds)")
-    parser.add_argument("--end-time", type=float, default=None, help="End time in seconds (e.g., --end-time 300.0 to stop at 5 minutes). Default is video end.")
-    parser.add_argument("--camera-pos", type=str, default="center", choices=["left", "center", "right"])
+    parser.add_argument("--start-time", type=parse_time, default=0.0,
+                        help="Start time in seconds. Supports formats: "
+                             "pure seconds (45, 90), MM:SS (19:20), or H:MM:SS (3:20:25)")
+    parser.add_argument("--end-time", type=parse_time, default=None,
+                        help="End time in seconds. Supports formats: "
+                             "pure seconds (45, 90), MM:SS (19:20), or H:MM:SS (3:20:25). "
+                             "Default is video end.")
+    parser.add_argument("--debug", action="store_true", help="Enable debug mode: generate debug_frames.csv and debug_preview.mp4")
     parser.add_argument("--generate-video", action="store_true", help="Generate final highlights video")
-    parser.add_argument("--save-screenshots", action="store_true", help="Save debug screenshots")
+    parser.add_argument("--separate-clips", action="store_true", help="Generate separate video file for each rally (requires --generate-video). Default behavior.")
+    parser.add_argument("--merge-clips", action="store_true", help="Merge all rallies into a single highlights video (requires --generate-video)")
+    parser.add_argument("--camera-pos", type=str, default="center", choices=["left", "center", "right"],
+                        help="Camera position for player detection filtering. Default: center")
+    parser.add_argument("--save-screenshots", action="store_true", help="Save debug screenshots to output directory")
     
     args = parser.parse_args()
-    
+
     if not os.path.exists(args.video_path):
         print(f"Error: Video file not found: {args.video_path}")
     else:
         engine = BadmintonCutterEngine(
-            args.video_path, 
-            output_dir=args.output, 
-            use_gpu=args.gpu, 
-            max_frames=args.max_frames, 
+            args.video_path,
+            output_dir=args.output,
+            use_gpu=args.gpu,
+            max_frames=args.max_frames,
             start_time=args.start_time,
             end_time=args.end_time,
             camera_pos=args.camera_pos,
             skip_frames=args.skip_frames,
             generate_video=args.generate_video,
             save_screenshots=args.save_screenshots,
-            model_version=args.model_version
+            model_version=args.model_version,
+            debug=args.debug
         )
         engine.run()

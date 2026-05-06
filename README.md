@@ -78,22 +78,44 @@ python src/core/main.py <视频路径> --max-frames 1000 --save-screenshots
 | 参数 | 类型 | 说明 | 默认值 |
 |------|------|------|--------|
 | `video_path` | 位置参数 | 输入视频文件路径 | (必填) |
-| `--output` | 可选 | 输出目录路径 | `output` |
+| `--output` | 可选 | 输出目录名称（实际保存至 `output/{output_dir}/`） | `output` |
 | `--gpu` | 标志 | 启用 GPU (CUDA) 加速 | 关闭 |
-| `--generate-video` | 标志 | 分析完成后自动合成高光视频 | 关闭 |
-| `--preview` | 标志 | 生成调试预览视频（带可视化标记） | 开启 |
+| `--generate-video` | 标志 | 分析完成后自动生成高光视频 | 关闭 |
 
-### 高级参数
+### 模型与时间控制
 
 | 参数 | 类型 | 说明 | 默认值 |
 |------|------|------|--------|
-| `--model-version` | int | TrackNet 模型版本: `1` 或 `3` | `1` |
-| `--camera-pos` | 可选 | 摄像机位置: `center` / `left` / `right` | `center` |
-| `--save-screenshots` | 标志 | 保存羽毛球检测截图到 `debug_screenshots/` | 关闭 |
-| `--max-frames` | int | 仅处理前 N 帧（调试用） | 全部 |
-| `--start-time` | float | 从第 N 秒开始处理 | `0` |
-| `--end-time` | float | 处理到第 N 秒停止 | 视频末尾 |
+| `--model-version` | int | TrackNet 模型版本：`1`（音频辅助）或 `3`（纯视觉状态机） | `1` |
+| `--start-time` | time | 开始处理时间（支持多种格式，见下方说明） | `0` |
+| `--end-time` | time | 结束处理时间（不填则处理到视频末尾） | 视频末尾 |
+
+**时间格式说明**：`--start-time` 和 `--end-time` 支持以下格式：
+
+| 格式 | 示例 | 含义 | 等效秒数 |
+|------|------|------|----------|
+| `H:MM:SS` | `3:20:25` | 3小时20分25秒 | 12025 |
+| `MM:SS` | `19:20` | 19分20秒 | 1160 |
+| 纯数字 | `45` | 45秒 | 45 |
+| 纯数字 | `90` | 90秒（即1分30秒） | 90 |
+
+### 调试参数
+
+| 参数 | 类型 | 说明 | 默认值 |
+|------|------|------|--------|
+| `--debug` | 标志 | 启用调试模式：生成 `debug_frames.csv` 和 `debug_preview.mp4` | 关闭 |
+| `--save-screenshots` | 标志 | 保存检测截图到 `debug_screenshots/` 目录 | 关闭 |
+| `--max-frames` | int | 仅处理前 N 帧（用于快速测试/调试） | 全部帧 |
 | `--skip-frames` | int | 跳过开头前 N 帧 | `0` |
+
+### 视频输出选项
+
+| 参数 | 类型 | 说明 | 默认值 |
+|------|------|------|--------|
+| `--separate-clips` | 标志 | 为每个回合生成独立的视频文件（需配合 `--generate-video`） | 关闭 |
+| `--merge-clips` | 标志 | 将所有回合合并为一个高光视频（需配合 `--generate-video`） | 关闭 |
+
+> **注意**: `--separate-clips` 和 `--merge-clips` 二选一使用，或都不使用（此时仅分析不生成视频）。
 
 ## 📋 运行示例
 

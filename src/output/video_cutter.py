@@ -113,6 +113,56 @@ class VideoCutter:
             if os.path.exists(list_path):
                 os.remove(list_path)
 
+    def cut_separate_clips(self, segments: List[Tuple[float, float]], output_prefix="rally"):
+        """
+        为每个回合生成独立的视频文件。
+        输出文件名格式: rally_01.mp4, rally_02.mp4, ...
+        """
+        if not segments:
+            print("[VideoCutter] No segments provided.")
+            return
+
+        use_ffmpeg = self._check_ffmpeg()
+        
+        for i, (start, end) in enumerate(segments):
+            output_name = f"{output_prefix}_{i+1:02d}.mp4"
+            output_path = os.path.join(self.output_dir, output_name)
+            
+            try:
+                if use_ffmpeg:
+                    self._cut_single_clip_ffmpeg(start, end, output_path)
+                else:
+                    self._cut_single_clip_moviepy(start, end, output_path)
+                print(f"[VideoCutter] Saved: {output_name}")
+            except Exception as e:
+                print(f"[VideoCutter] Error processing rally {i+1}: {e}")
+            
+            print(f"[VideoCutter] Processed rally {i+1}/{len(segments)}: {start:.2f}s - {end:.2f}s")
+
+    def _cut_single_clip_ffmpeg(self, start: float, end: float, output_path: str):
+        """使用 ffmpeg 切割单个片段"""
+        duration = end - start
+        cmd = [
+            "ffmpeg", "-y",
+            "-ss", str(start),
+            "-i", self.video_path,
+            "-to", str(duration),
+            "-c:v", "libx264", "-preset", "fast", "-crf", "22",
+            "-c:a", "aac",
+            output_path
+        ]
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def _cut_single_clip_moviepy(self, start: float, end: float, output_path: str):
+        """使用 moviepy 切割单个片段"""
+        video = VideoFileClip(self.video_path)
+        try:
+            clip = video.subclip(start, end)
+            clip.write_videofile(output_path, codec="libx264", audio_codec="aac")
+        finally:
+            video.close()
+            clip.close()
+
     def _cut_with_moviepy(self, segments, output_path):
         """使用 moviepy 进行剪辑"""
         clips = []

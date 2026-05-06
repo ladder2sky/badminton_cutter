@@ -1,127 +1,391 @@
-# 羽毛球比赛视频自动剪辑系统设计方案
+# 羽毛球比赛视频自动剪辑系统设计说明书
 
-## 1. 系统架构设计
-
-系统采用模块化设计，主要分为四个核心模块：视频输入模块、AI分析引擎、剪辑决策模块、输出渲染模块。
-
-### 1.1 模块职责
-
-1.  **视频输入模块 (Video Ingest Module)**
-    *   负责读取原始视频流（支持 MP4, MOV 格式）。
-    *   进行初步的元数据提取（帧率、分辨率、时长）。
-    *   执行视频预处理（降噪、去抖动）。
-
-2.  **AI 分析引擎 (AI Analysis Engine)**
-    *   **运动员检测 (Player Detection):** 使用轻量级目标检测模型识别场上运动员位置。
-    *   **羽毛球追踪 (Shuttlecock Tracking):** 使用专用小目标追踪模型捕捉羽毛球高速运动轨迹。
-    *   **姿态估计 (Pose Estimation):** (可选) 分析运动员动作（扣杀、救球）。
-    *   **音频分析 (Audio Analysis):** 识别击球声、欢呼声、鞋底摩擦声。
-
-3.  **剪辑决策模块 (Editing Decision Module)**
-    *   **事件识别:** 结合视觉和音频数据，判定发球、死球、回合开始与结束。
-    *   **精彩程度评分:** 根据回合持续时间、击球频率、音频高潮点计算片段得分。
-    *   **时间轴生成:** 生成包含 `start_time`, `end_time`, `score` 的剪辑清单。
-
-4.  **输出渲染模块 (Output Rendering Module)**
-    *   根据剪辑清单提取视频片段。
-    *   添加转场效果（淡入淡出）。
-    *   (可选) 添加慢动作回放（针对高分扣杀镜头）。
-    *   合成最终 1080p 视频。
+> **版本**: v2.0  
+> **最后更新**: 2026-05-06  
+> **适用代码版本**: git commit `99d4618` 及之后
 
 ---
 
-## 2. 核心技术实现路径
+## 1. 项目概述
 
-### 2.1 运动员检测 (Player Detection)
-*   **模型:** YOLOv8-Nano (或 v10)。
-*   **优势:** 推理速度快，适合实时或近实时处理；对人体检测准确率高。
-*   **策略:** 仅检测 `person` 类别，通过 ROI (Region of Interest) 过滤掉观众区域，仅保留场地内的运动员。
+本系统用于自动剪辑羽毛球比赛录像，从长达数小时的比赛中提取出有价值的回合（Rally）片段。系统核心依赖 **TrackNet V3** 模型进行球/人检测，结合音频分析（击球声、欢呼声）和视觉状态机算法实现精准的回合边界判定。
 
-### 2.2 羽毛球轨迹追踪 (Shuttlecock Tracking)
-*   **模型:** TrackNet V2 (基于 CNN 的热图回归模型)。
-*   **实现:** 输入连续 3 帧图像，输出羽毛球的坐标。
-*   **难点:** 羽毛球体积小、运动模糊。
-*   **优化:** 使用卡尔曼滤波 (Kalman Filter) 平滑轨迹，预测丢失帧的位置。
-
-### 2.3 得分事件识别 (Event Recognition)
-*   **多模态融合:**
-    *   **视觉:** 监测羽毛球是否落地（轨迹高度突变或停止）。
-    *   **音频:** 使用 `librosa` 分析音频波形，识别清脆的击球声（高频短时能量）。
-*   **逻辑:**
-    *   `Rally Start`: 发球动作检测 + 首次击球声。
-    *   `Rally End`: 羽毛球落地 or 挂网 or 出界判定 (需场地线检测配合)。
-
-### 2.4 精彩片段提取 (Highlight Extraction)
-*   **算法:** 滑动窗口机制。
-*   **特征:**
-    *   `Rally Duration`: 回合时长（长回合通常更精彩）。
-    *   `Hit Frequency`: 击球密度（短时间内多次击球）。
-    *   `Audio Peak`: 欢呼声或大声呐喊。
-*   **评分公式:** $Score = w_1 \cdot Duration + w_2 \cdot HitCount + w_3 \cdot AudioEnergy$
+### 1.1 核心能力
+- **TrackNet V3 视觉追踪**: 使用专用的 TrackNet V3 模型实时检测羽毛球和球员位置
+- **视觉状态机回合检测**: 基于球员静止 -> 发球 -> 回合活跃 -> 死球的三态状态机
+- **球置信度质量评估**: 利用 TrackNet V3 输出的球检测置信度，过滤低质量回合
+- **音频辅助边界优化**: 击球声延长回合结束时间（处理杀球导致球出画的情况）
+- **分层输出**: 支持按质量评分输出 S/A/B/C 分级片段
 
 ---
 
-## 3. 处理流程规范
+## 2. 系统架构
 
-### 3.1 视频预处理标准化
-*   **降采样:** AI 推理时将视频缩小至 640x360 或 960x540 以提升速度，但记录坐标需映射回原图。
-*   **去抖动:** 针对固定支架手机可能存在的微小震动，使用 OpenCV 的 `GoodFeaturesToTrack` + 光流法计算单应性矩阵 (Homography) 进行稳像。
+### 2.1 目录结构
 
-### 3.2 音频同步分析
-*   提取音频流为 WAV 格式（16kHz单声道）。
-*   计算短时能量 (Short-term Energy) 和过零率 (Zero-crossing Rate)。
-*   将音频事件时间戳与视频帧对齐。
+```
+badminton_cutter/
+├── src/
+│   ├── core/
+│   │   ├── main.py              # 主入口： orchestrator，协调所有模块
+│   │   └── config.py            # 全局配置管理 (ConfigManager)
+│   ├── ai_engine/
+│   │   └── tracknetv3.py        # TrackNet V3 模型封装
+│   ├── decision/
+│   │   └── rally_analyzer.py    # 回合分析器（视觉状态机）
+│   ├── input/
+│   │   ├── audio_detect.py      # 音频检测（击球声、欢呼声）
+│   │   └── video_meta.py        # 视频元数据读取（FPS、时长等）
+│   └── utils/
+│       └── cutter.py            # 视频剪辑工具（基于 ffmpeg）
+├── input/                       # 输入视频目录
+├── docs/
+│   └── design_scheme.md         # 本文件
+├── requirements.txt
+├── setup_models.py              # 模型下载/安装脚本
+└── analyze_ball_conf.py         # 球置信度分析工具（调试用）
+```
 
-### 3.3 镜头运动补偿
-*   由于是固定机位，主要通过裁切 (Crop) 去除边缘无效区域，聚焦球场核心区域。
+### 2.2 数据流
+
+```
+[输入视频] 
+    │
+    ▼
+[ConfigManager] 读取配置 (JSON)
+    │
+    ▼
+[VideoMetaReader] 获取 FPS、时长、分辨率
+    │
+    ▼
+[AudioDetector] 提取击球声时间点 + 欢呼声区间
+    │
+    ▼
+[TrackNetV3] 逐帧推理 ──→ {ball_pos, ball_conf, player_count, ball_speed, ...}
+    │
+    ▼
+[RallyAnalyzer.analyze_v3()] 视觉状态机处理
+    │
+    ▼
+[ClipSegment 列表] (start, end, score)
+    │
+    ▼
+[ Cutter ] 按评分分级调用 ffmpeg 剪辑 → 输出 S/A/B/C 目录
+```
 
 ---
 
-## 4. 性能指标要求与硬件配置
+## 3. 核心模块详解
 
-### 4.1 硬件配置要求
-本系统设计了 **GPU加速模式** (推荐) 和 **无GPU轻量模式** (兼容) 两种运行方式。
+### 3.1 配置管理 (`src/core/config.py`)
 
-| 组件 | **无GPU轻量模式** (最低配置) | **GPU加速模式** (推荐配置) |
-| :--- | :--- | :--- |
-| **处理器 (CPU)** | Intel i5 (8代+) / Ryzen 5 (6核+) | Intel i7 (10代+) / Ryzen 7 |
-| **显卡 (GPU)** | 集成显卡 | **NVIDIA RTX 3060** (6GB+) |
-| **内存 (RAM)** | 8GB | 16GB |
-| **推理框架** | **ONNX Runtime / OpenVINO** | CUDA 11.8 + TensorRT |
-| **处理速度** | 约 0.5~1.0 倍速 (1小时视频需1-2小时) | > 3.0 倍速 (1小时视频需<20分钟) |
-| **功能限制** | 仅使用NanoDet/YOLOv8n；降低检测频率(隔帧检测)；羽毛球轨迹追踪精度略有下降 | 全功能开启；高精度模型；实时逐帧检测 |
+`ConfigManager` 类负责从 JSON 配置文件加载所有参数，支持默认值覆盖。
 
-### 4.2 针对无GPU环境的优化策略
-1.  **模型轻量化:** 强制使用 `YOLOv8n` (Nano) 或更轻量的 `NanoDet-Plus`，并将模型导出为 `INT8` 量化版本。
-2.  **隔帧检测:** 视频流每 3-5 帧进行一次 AI 推理，中间帧使用 **光流法 (Optical Flow)** 或 **卡尔曼滤波 (Kalman Filter)** 进行目标位置预测，大幅减少计算量。
-3.  **分辨率降低:** 推理时输入分辨率降至 480p (640x360)，仅在最终剪辑时使用原片。
+**关键配置项：**
 
-### 4.3 复杂场景处理机制 (Robustness)
+| 配置键 | 说明 | 默认值 |
+|--------|------|--------|
+| `model.tracknet_path` | TrackNet V3 模型文件路径 | `src/ai_engine/tracknet.pt` |
+| `model.ball_conf_threshold` | 球检测置信度阈值 | `0.25` |
+| `model.device` | 推理设备 | `auto` (自动检测 CUDA) |
+| `model.half` | 是否使用半精度推理 | `True` (CUDA) / `False` (CPU) |
+| `cut.min_rally_duration` | 最小回合时长（秒） | `4.0` |
+| `cut.quality_threshold` | 视觉质量平均阈值 | `0.75` |
+| `cut.presence_threshold` | 视觉存在率阈值 | `0.35` |
+| `output.directory` | 输出根目录 | `{input_dir}/cuts/{filename}/` |
 
-针对实际拍摄中可能遇到的干扰，系统设计了以下处理逻辑：
-
-1.  **球场遮挡/球飞出屏幕/无法看到落地:**
-    *   **逻辑推断 (Logical Inference):** 不单纯依赖“球落地”作为回合结束标志。
-    *   **超时判定 (Timeout):** 若羽毛球在画面中丢失超过 `2.0秒` 且未检测到击球音，判定为死球。
-    *   **行为分析:** 监测运动员动作——若双方运动员停止跑动、直立行走、或有捡球动作，立即标记回合结束。
-
-2.  **远端场地/背景干扰:**
-    *   **ROI 区域过滤 (Region of Interest):** 系统启动时（或首帧）进行场地边缘检测，划定“比赛有效区域”。所有在此区域外的运动目标（远端球员、观众）一律过滤。
-    *   **主球员锁定:** 初始化时锁定画面中心或最近的 2-4 名运动员，利用 ReID (重识别) 特征持续追踪，忽略背景中穿梭的其他人员。
-
-3.  **路人短暂遮挡镜头:**
-    *   **全图异常检测:** 计算帧间像素变化率 (Pixel Difference)。若画面大面积（>60%）发生剧烈变化或变黑/变白，判定为“遮挡事件”。
-    *   **自动暂停与恢复:** 遮挡发生时，暂停当前的状态判定（不强制结束回合）。遮挡结束后（画面恢复稳定），立即触发 **全局重检测 (Global Re-detection)** 找回运动员位置。若遮挡时间过长（>5秒），则强制切断当前片段。
+**配置加载优先级**: 配置文件 > 代码默认值
 
 ---
 
-## 5. 交付物清单
+### 3.2 TrackNet V3 引擎 (`src/ai_engine/tracknetv3.py`)
 
-1.  **系统架构文档:** 本文档及后续详细设计。
-2.  **核心算法伪代码:** 见 `src/core/pipeline_skeleton.py`。
-3.  **测试用例集:**
-    *   Case 1: 正常长回合对打。
-    *   Case 2: 发球失误（应忽略）。
-    *   Case 3: 遮挡情况下的追踪。
-4.  **部署指南:** Conda 环境配置、模型权重下载脚本。
+TrackNet V3 是系统的核心视觉引擎，基于 Ultralytics YOLO 框架实现。
 
+#### 3.2.1 模型类
+
+```python
+class TrackNetV3:
+    def __init__(self, model_path, device="auto", half=True, conf_threshold=0.25):
+        # 基于 YOLO 的 TrackNet 专用模型
+        # 输出: ball (position + confidence), player_count, ball_speed
+```
+
+#### 3.2.2 逐帧推理
+
+`process_video()` 方法逐帧处理视频，返回每帧的事件字典：
+
+```python
+{
+    "frame_id": int,        # 帧序号
+    "time": float,          # 时间戳（秒）
+    "ball_pos": (x, y),     # 球中心坐标，未检测到时为 None
+    "ball_conf": float,     # 球检测置信度 (0.0 ~ 1.0)
+    "player_count": int,    # 检测到的球员数量
+    "ball_speed": float,    # 球速度（像素/帧）
+}
+```
+
+#### 3.2.3 球速度计算
+
+系统维护一个球位置历史队列，通过计算当前帧与历史帧的欧氏距离来得出球的速度。该速度值对状态机的发球检测至关重要。
+
+#### 3.2.4 设备与精度
+
+- **CUDA 自动检测**: 若 GPU 可用且显存 >= 2GB，自动使用 GPU
+- **半精度推理**: GPU 模式下默认启用 FP16，加速推理
+- **IO 优化**: 使用 `cv2.imdecode` + 字节缓存读取帧，避免 `vid.read()` 的解码开销
+
+---
+
+### 3.3 回合分析器 (`src/decision/rally_analyzer.py`)
+
+这是系统的决策核心，实现了一个**专为 TrackNet V3 设计的三态视觉状态机**。
+
+#### 3.3.1 状态定义
+
+| 状态 | 名称 | 说明 |
+|------|------|------|
+| `IDLE` | 空闲/寻找发球 | 系统在此状态下寻找球员静止的发球准备阶段 |
+| `LOCKED` | 已锁定 | 已满足"双人静止 2 秒"条件，等待球被击出 |
+| `ACTIVE` | 回合进行中 | 球已被击出，正在记录回合 |
+
+#### 3.3.2 状态转换逻辑
+
+```
+[IDLE] ── 球员数≥4 持续 2秒 ──→ [LOCKED]
+                              │
+                              ├─ 球速度 > 15 ──→ [ACTIVE]
+                              │
+                              └─ 静止帧清零 ──→ [IDLE]
+
+[LOCKED] ── 球速度 > 15 且检测到球 ──→ [ACTIVE]
+         ── 静止帧清零 ──→ [IDLE]
+
+[ACTIVE] ── 球丢失或速度<2 且未来2秒球出现率<10% ──→ [IDLE]
+```
+
+#### 3.3.3 关键参数（基于 FPS 动态计算）
+
+```python
+still_threshold_frames = int(2.0 * fps)     # 2秒静止判定
+grace_threshold_frames = int(0.33 * fps)    # ~0.33秒人员丢失容错
+look_ahead_frames = int(2 * fps)            # 2秒死球观察期
+```
+
+#### 3.3.4 回合质量评估
+
+当状态机从 `ACTIVE` 转换回 `IDLE` 时，对回合进行质量评估：
+
+**条件 1 - 时长过滤**: 回合时长必须 > 4 秒
+
+**条件 2 - 视觉质量均值**:
+```python
+positive_confs = [c for c in temp_ball_confs if c > 0]
+visual_quality_avg = sum(positive_confs) / len(positive_confs)
+# 阈值: ≥ 0.75
+```
+
+**条件 3 - 视觉存在率**:
+```python
+visual_presence_rate = len(positive_confs) / len(temp_ball_confs)
+# 阈值: ≥ 0.35
+```
+
+只有同时满足三个条件的回合才会被保留。被拒绝的回合会打印调试信息：
+```
+Rally Rejected: Duration 5.2s, Quality 0.62, Presence 0.28
+```
+
+#### 3.3.5 `analyze()` 方法（传统模式）
+
+除了专为 V3 设计的 `analyze_v3()`，分析器还保留了 `analyze()` 方法，使用基于球轨迹片段提取 + 合并的算法。该方法：
+1. 提取连续球检测片段
+2. 合并间隔 ≤ 1.0 秒的片段
+3. 验证时长 (≥1.5s)、运动幅度 (bbox ≥ 30px)、球员在场
+4. 音频辅助延长结束时间
+
+#### 3.3.6 调试 CSV 输出
+
+分析器支持逐帧写入调试 CSV 文件，包含以下列：
+```
+frame_id, time, ball_x, ball_y, ball_conf, player_count, is_hit, ball_speed, state, still_frames
+```
+
+---
+
+### 3.4 音频检测 (`src/input/audio_detect.py`)
+
+#### 3.4.1 击球声检测
+
+使用能量检测 + 阈值方法识别羽毛球击球的短促声音特征，返回击球时间点列表 `List[float]`。
+
+#### 3.4.2 欢呼声检测
+
+检测观众欢呼/安静区间，用于辅助识别高分回合。返回区间列表 `List[Tuple[float, float]]`。
+
+---
+
+### 3.5 视频剪辑 (`src/utils/cutter.py`)
+
+基于 `ffmpeg` 的视频剪辑工具，支持：
+- 按时间区间切割
+- 输出到分级目录 (S/A/B/C)
+- 批量处理
+
+---
+
+## 4. 主流程 (`src/core/main.py`)
+
+### 4.1 执行流程
+
+```python
+# 1. 初始化配置
+config = ConfigManager(config_path)
+
+# 2. 读取视频元数据
+meta = VideoMetaReader(video_path).read()
+fps = meta.fps
+
+# 3. 音频检测
+hit_events = audio_detector.detect_hits()
+cheer_events = audio_detector.detect_cheers()
+
+# 4. TrackNet V3 逐帧推理 + 状态机处理
+model = TrackNetV3(...)
+analyzer = RallyAnalyzer(config)
+
+for frame in video:
+    event = model.predict(frame)
+    
+    # 可选：写入调试 CSV
+    analyzer.write_debug_frame(event)
+    
+    # 累积视频事件
+    video_events.append(event)
+
+# 5. 状态机分析
+rallies = analyzer.analyze_v3(video_events, fps=fps)
+
+# 6. 按评分分级
+s_clips = [r for r in rallies if r.score >= 0.9]
+a_clips = [r for r in rallies if 0.75 <= r.score < 0.9]
+b_clips = [r for r in rallies if 0.6 <= r.score < 0.75]
+c_clips = [r for r in rallies if r.score < 0.6]
+
+# 7. 调用 ffmpeg 剪辑输出
+cutter.cut(rallies, output_dir)
+```
+
+### 4.2 调试模式
+
+当配置中启用调试模式时，系统会生成 `debug_frames.csv` 文件，记录每一帧的状态机状态、球位置、置信度等关键信息，便于调参和问题排查。
+
+---
+
+## 5. 配置示例
+
+```json
+{
+  "model": {
+    "tracknet_path": "src/ai_engine/tracknet.pt",
+    "ball_conf_threshold": 0.25,
+    "device": "auto",
+    "half": true
+  },
+  "cut": {
+    "min_rally_duration": 4.0,
+    "quality_threshold": 0.75,
+    "presence_threshold": 0.35
+  },
+  "output": {
+    "directory": "output/cuts",
+    "format": "mp4",
+    "codec": "libx264"
+  },
+  "debug": {
+    "enable_csv": false,
+    "csv_path": "debug_frames.csv"
+  }
+}
+```
+
+---
+
+## 6. 关键设计决策
+
+### 6.1 为什么使用三态状态机
+
+传统的基于阈值的方法（如"球连续出现 N 帧即为回合"）在羽毛球场景中表现不佳，原因：
+- **高远球**会导致球飞出画面数秒
+- **暗光环境**下球置信度波动大
+- **杀球落地**瞬间球可能消失
+
+三态状态机通过引入 "LOCKED" 状态，先确认球员进入发球准备，再等待球被击出，显著减少了误检。
+
+### 6.2 为什么使用置信度质量评估
+
+不是所有检测到的回合都有观赏价值。通过 TrackNet V3 的球检测置信度：
+- **视觉质量均值 ≥ 0.75**: 确保球被清晰追踪
+- **视觉存在率 ≥ 0.35**: 允许高远球等暂时出画的情况
+
+这两个阈值配合，有效过滤了暗光下的低置信度噪点回合。
+
+### 6.3 FPS 自适应
+
+所有时间阈值都基于实际 FPS 动态计算，支持不同帧率（24/30/60fps）的输入视频。
+
+---
+
+## 7. 调参指南
+
+### 7.1 回合检测过于敏感（误检多）
+- 提高 `quality_threshold` (默认 0.75 → 0.85)
+- 提高 `presence_threshold` (默认 0.35 → 0.50)
+- 增加 `min_rally_duration` (默认 4.0 → 6.0)
+
+### 7.2 回合检测不够敏感（漏检多）
+- 降低 `quality_threshold` (默认 0.75 → 0.60)
+- 降低 `presence_threshold` (默认 0.35 → 0.20)
+- 检查 `ball_conf_threshold` 是否过高
+
+### 7.3 状态机调试
+启用 `debug_csv` 后，查看 CSV 中的 `state` 列：
+- 如果很少进入 `LOCKED` 状态：检查 `player_count` 检测是否正常
+- 如果经常从 `LOCKED` 退回 `IDLE`：发球检测阈值可能过高
+- 如果 `ACTIVE` 状态结束过早：增加 `look_ahead_frames` 的倍数
+
+---
+
+## 8. 依赖与运行环境
+
+### 8.1 Python 依赖
+见 `requirements.txt`，核心依赖：
+- `ultralytics`: YOLO 推理框架
+- `opencv-python`: 视频帧读取
+- `torch`: PyTorch 推理引擎
+
+### 8.2 系统依赖
+- **ffmpeg**: 视频剪辑必需
+- **CUDA** (可选): GPU 加速推理
+
+### 8.3 模型准备
+运行 `setup_models.py` 自动下载 TrackNet V3 模型到指定路径。
+
+---
+
+## 9. 术语表
+
+| 术语 | 说明 |
+|------|------|
+| Rally / 回合 | 从发球开始到死球结束的一段完整对抗 |
+| TrackNet V3 | 基于 YOLO 的羽毛球专用检测模型（V3 版本） |
+| ball_conf | 球检测置信度，0.0~1.0，值越高检测越可靠 |
+| visual_quality_avg | 回合内所有正置信度帧的平均值 |
+| visual_presence_rate | 回合内有球检测的帧数占比 |
+| State Machine / 状态机 | IDLE → LOCKED → ACTIVE 三态自动机 |
+| Hit Event / 击球事件 | 通过音频检测到的击球声音时间点 |
+
+---
+
+*文档结束*
