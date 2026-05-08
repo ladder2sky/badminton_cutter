@@ -1,0 +1,24 @@
+project:
+  width: 1920
+  height: 1080
+  fps: 25
+
+effects:
+  transform:
+    start:
+      scale: 100
+      x: 30
+      y: 10
+    middle:
+      scale: 105
+      x: 0
+      y: 0
+    end:
+      scale: 100
+      x: 30
+      y: 10
+  crop:
+    left: 106
+    right: 116
+  wipe_duration: 1.0
+  audio_fade_out_duration: 2.0

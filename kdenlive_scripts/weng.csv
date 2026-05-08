@@ -1,0 +1,6 @@
+index,type,track,path
+1,video,V1,kdenlive_scripts/clips/004.mp4
+2,video,V1,kdenlive_scripts/clips/002.mp4
+3,video,V1,kdenlive_scripts/clips/003.mp4
+4,video,V1,kdenlive_scripts/clips/001.mp4
+100,audio,A1,kdenlive_scripts/clips/music.mp3

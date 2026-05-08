@@ -4,7 +4,7 @@ import torch.nn.functional as F
 import cv2
 import numpy as np
 import os
-from config.settings import MODEL_INPUT_WIDTH, MODEL_INPUT_HEIGHT, BALL_CONFIDENCE_THRESHOLD
+from config.settings import MODEL_INPUT_WIDTH, MODEL_INPUT_HEIGHT, TRACKNET_V1_CONFIDENCE_THRESHOLD
 
 class ConvBlock(nn.Module):
     def __init__(self, in_channels, out_channels, kernel_size=3, padding=1):
@@ -108,7 +108,7 @@ class ShuttlecockTracker:
         self.device = torch.device(device)
         self.model = TrackNet().to(self.device)
         self.model.eval()
-        self.confidence_threshold = confidence_threshold if confidence_threshold is not None else BALL_CONFIDENCE_THRESHOLD
+        self.confidence_threshold = confidence_threshold if confidence_threshold is not None else TRACKNET_V1_CONFIDENCE_THRESHOLD
         
         if model_path:
             try:

@@ -2,13 +2,14 @@ import cv2
 import torch
 import numpy as np
 from ultralytics import YOLO
+from config.settings import Settings
 
 class PlayerDetector:
     """
     使用 YOLOv8 进行运动员检测的模块。
     支持自动切换 GPU/CPU，并针对 'person' 类别进行过滤。
     """
-    def __init__(self, model_path='yolov8n.pt', conf_thres=0.4, device=None):
+    def __init__(self, model_path='yolov8n.pt', conf_thres=None, device=None):
         """
         初始化检测器。
         :param model_path: 模型路径，默认使用 YOLOv8n
@@ -25,7 +26,7 @@ class PlayerDetector:
             print(f"[PlayerDetector] Error loading model: {e}")
             raise e
             
-        self.conf_thres = conf_thres
+        self.conf_thres = conf_thres if conf_thres is not None else Settings.PLAYER_DETECTION_CONFIDENCE_THRESHOLD
         # COCO 数据集中 'person' 类别 ID 为 0
         self.target_class_id = 0 
 

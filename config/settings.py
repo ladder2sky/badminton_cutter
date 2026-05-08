@@ -18,6 +18,11 @@
 INPUT_DIR = "input/"                    # 视频输入文件夹
 OUTPUT_DIR = "output/"                  # 结果输出文件夹
 
+# 模型权重文件路径
+# 引用位置: src/core/main.py
+TRACKNET_V1_WEIGHTS_PATH = "models/tracknet.pth"      # TrackNet V1 模型权重文件
+TRACKNET_V3_WEIGHTS_PATH = "weights/TrackNet_best.pt"    # TrackNet V3 模型权重文件
+
 
 # ==================== 模型推理配置 ====================
 # TrackNet 模型相关参数，影响球检测精度和推理性能
@@ -49,6 +54,10 @@ MODEL_INPUT_HEIGHT = 288                # TrackNet 模型输入高度 (像素)
 # 引用位置: src/ai_engine/tracknet.py, src/ai_engine/tracknetv3.py
 BALL_CONFIDENCE_THRESHOLD = DETECTION_CONFIDENCE_THRESHOLD  # 有效检球的最低置信度 (0.0~1.0)
 
+# TrackNet V1 专用置信度阈值 (V1模型置信度分布与V3不同,需要更低的门槛)
+# 引用位置: src/ai_engine/tracknet.py
+TRACKNET_V1_CONFIDENCE_THRESHOLD = 0.2
+
 
 # ==================== 音频分析配置 ====================
 # 控制击球声检测的灵敏度和准确性
@@ -64,11 +73,28 @@ AUDIO_HIT_MIN_INTERVAL = 0.15           # 击球最小间隔(秒)，防止同一
 
 # ==================== 回合分析配置 ====================
 # 控制回合分段和场景切换检测
-# 引用位置: src/decision/rally_analyzer.py
+# 引用位置: src/decision/rally_analyzer.py, src/core/main.py
 
 RALLY_TIMEOUT_THRESHOLD = 3.0           # 球丢失后判定回合结束的时间(秒)，超过此时间无球则结束回合
 SCENE_CHANGE_SIMILARITY = 0.85          # 镜头切换MSSIM相似度阈值，低于此值认为场景发生变化
 SCENE_CHANGE_CONSECUTIVE = 5            # 连续低于阈值才判定切换的帧数，防止误判
+
+# 回合分析阈值参数
+# 引用位置: src/core/main.py (RallyAnalyzer 初始化)
+BALL_SPEED_THRESHOLD = 15.0             # 球速度阈值(像素/帧)，低于此值认为球静止
+PLAYER_COUNT_THRESHOLD = 3              # 球员数量阈值，少于此值认为场上球员不足
+MAX_RALLY_DURATION = 30.0              # 最大回合时长(秒)，超过此时间的回合作废
+MIN_RALLY_DURATION = 4.0               # 最小回合时长(秒)，短于此时间的回合作废
+RALLY_GAP_THRESHOLD = 1.0              # 回合间隙阈值(秒)，短于此时间的两个回合合并
+
+# TrackNet V3 专用回合分析参数
+# 引用位置: src/decision/rally_analyzer.py (analyze_v3 方法)
+V3_LOOK_AHEAD_SECONDS = 2.0             # 死球观察期时长(秒)，向后观察的帧数用于判断球是否丢失
+V3_STILL_THRESHOLD_SECONDS = 2.0        # 球员静止判定时长(秒)，超过此时长认为球员已就位
+V3_MIN_RALLY_DURATION = 4.0             # V3模式最小回合时长(秒)，短于此时间的回合作废
+V3_PLAYER_COUNT_THRESHOLD = 3           # V3模式静止球员数量阈值，达到此数量认为球员就位
+V3_VISUAL_QUALITY_THRESHOLD = 0.72      # V3视觉质量平均阈值，低于此值认为视觉质量不足
+V3_VISUAL_PRESENCE_THRESHOLD = 0.35     # V3视觉存在率阈值，低于此值认为轨迹不连贯
 
 
 # ==================== 视频处理配置 ====================
@@ -76,9 +102,9 @@ SCENE_CHANGE_CONSECUTIVE = 5            # 连续低于阈值才判定切换的�
 # 引用位置: src/core/main.py
 
 INFERENCE_SIZE = (640, 640)             # 通用检测推理分辨率，用于非TrackNet的检测推理
-FRAME_SKIP_INTERVAL = 3                 # 无GPU时每N帧检测一次，平衡性能和精度
-SHUTTLECOCK_LOSS_TIMEOUT = 2.0          # 球不可见时长阈值(秒)，超过此时间认为球丢失
-MIN_CLIP_DURATION = 3.0                 # 输出片段最短时长(秒)，低于此时间的片段被丢弃
+FRAME_SKIP_INTERVAL = 1                 # 帧跳过间隔，1表示不跳过
+SHUTTLECOCK_LOSS_TIMEOUT = 3.0          # 羽毛球丢失超时时间(秒)
+MIN_CLIP_DURATION = 2.0                 # 最小片段时长(秒)，低于此值的片段被丢弃
 
 
 # ==================== 评分算法配置 ====================
@@ -101,13 +127,22 @@ class Settings:
     # 路径配置
     INPUT_DIR = "input/"
     OUTPUT_DIR = "output/"
+    TRACKNET_V1_WEIGHTS_PATH = TRACKNET_V1_WEIGHTS_PATH
+    TRACKNET_V3_WEIGHTS_PATH = TRACKNET_V3_WEIGHTS_PATH
     
     # 模型输入尺寸 (TrackNet V1 和 TrackNetV3 通用)
     MODEL_INPUT_WIDTH = 512
     MODEL_INPUT_HEIGHT = 288
     
     # 球检测置信度阈值
+    DETECTION_CONFIDENCE_THRESHOLD = DETECTION_CONFIDENCE_THRESHOLD
     BALL_CONFIDENCE_THRESHOLD = DETECTION_CONFIDENCE_THRESHOLD
+    
+    # TrackNet V1 专用置信度阈值
+    TRACKNET_V1_CONFIDENCE_THRESHOLD = TRACKNET_V1_CONFIDENCE_THRESHOLD
+    
+    # YOLO 球员检测置信度阈值
+    PLAYER_DETECTION_CONFIDENCE_THRESHOLD = 0.3
     
     # TrackNetV3 专用
     TRACKNETV3_INPUT_FRAMES = TRACKNET_WINDOW_FRAMES  # 9帧
@@ -129,6 +164,22 @@ class Settings:
     RALLY_TIMEOUT_THRESHOLD = RALLY_TIMEOUT_THRESHOLD
     SCENE_CHANGE_SIMILARITY = SCENE_CHANGE_SIMILARITY
     SCENE_CHANGE_CONSECUTIVE = SCENE_CHANGE_CONSECUTIVE
+    
+    # 回合分析阈值参数
+    BALL_SPEED_THRESHOLD = BALL_SPEED_THRESHOLD
+    PLAYER_COUNT_THRESHOLD = PLAYER_COUNT_THRESHOLD
+    MAX_RALLY_DURATION = MAX_RALLY_DURATION
+    MIN_RALLY_DURATION = MIN_RALLY_DURATION
+    RALLY_GAP_THRESHOLD = RALLY_GAP_THRESHOLD
+    
+    # TrackNet V3 专用回合分析参数
+    V3_LOOK_AHEAD_SECONDS = V3_LOOK_AHEAD_SECONDS
+    V3_STILL_THRESHOLD_SECONDS = V3_STILL_THRESHOLD_SECONDS
+    V3_MIN_RALLY_DURATION = V3_MIN_RALLY_DURATION
+    V3_PLAYER_COUNT_THRESHOLD = V3_PLAYER_COUNT_THRESHOLD
+    V3_VISUAL_QUALITY_THRESHOLD = V3_VISUAL_QUALITY_THRESHOLD
+    V3_VISUAL_PRESENCE_THRESHOLD = V3_VISUAL_PRESENCE_THRESHOLD
+    
     INFERENCE_SIZE = INFERENCE_SIZE
     FRAME_SKIP_INTERVAL = FRAME_SKIP_INTERVAL
     SHUTTLECOCK_LOSS_TIMEOUT = SHUTTLECOCK_LOSS_TIMEOUT

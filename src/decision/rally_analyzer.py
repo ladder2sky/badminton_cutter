@@ -1,4 +1,5 @@
 from typing import List, Dict, Tuple
+from config.settings import Settings
 
 class ClipSegment:
     def __init__(self, start: float, end: float, score: float, type: str = "rally"):
@@ -48,9 +49,9 @@ class RallyAnalyzer:
         temp_ball_confs = []  # <--- 必须在此处初始化，否则下方 .append 会报错
         
         # --- 动态阈值计算 ---
-        still_threshold_frames = int(2.0 * fps)    # 2秒静止判定
+        still_threshold_frames = int(Settings.V3_STILL_THRESHOLD_SECONDS * fps)    # 球员静止判定可能的回合开始
         grace_threshold_frames = int(0.33 * fps)   # 约0.33秒的人员丢失容错 (原10帧@30fps)
-        look_ahead_frames = int(2 * fps)         # 2秒的死球观察期 
+        look_ahead_frames = int(Settings.V3_LOOK_AHEAD_SECONDS * fps)         # 死球观察期 
         
         # 内部计数器重置
         self.player_still_frames = 0
@@ -66,7 +67,7 @@ class RallyAnalyzer:
 
 
             # --- 1. 球员静止判定 (逻辑优化) ---
-            if player_count >= 4:
+            if player_count >= Settings.V3_PLAYER_COUNT_THRESHOLD:  #静止球员的数量
                 self.player_still_frames += 1
                 self.player_lost_grace = 0 
             else:
@@ -85,7 +86,7 @@ class RallyAnalyzer:
 
             # LOCKED -> ACTIVE: 检测到起球 (速度突变)[cite: 8]
             elif self.current_state == self.STATE_LOCKED:
-                if ball_pos and ball_speed > 15: 
+                if ball_pos and ball_speed > Settings.BALL_SPEED_THRESHOLD:
                     self.current_state = self.STATE_ACTIVE
                     active_start_time = t - 1.0 # 包含 1s 准备动作
                     temp_ball_confs = []
@@ -107,7 +108,7 @@ class RallyAnalyzer:
                         end_time = t + 0.5 
                         duration = end_time - active_start_time
                         
-                        if duration > 4: # 回合时长大于4秒才进入筛选
+                        if duration > Settings.V3_MIN_RALLY_DURATION: # 回合时长大于最小值才进入筛选
                             # 1. 提取回合内所有非零置信度（规避高远球出画导致的0分母）
                             positive_confs = [c for c in temp_ball_confs if c > 0]
                             
@@ -118,7 +119,7 @@ class RallyAnalyzer:
                                 visual_presence_rate = len(positive_confs) / len(temp_ball_confs)
 
                                 # 综合判定：排除暗光下的低置信度噪点
-                                if visual_quality_avg >= 0.75 and visual_presence_rate >= 0.35:
+                                if visual_quality_avg >= Settings.V3_VISUAL_QUALITY_THRESHOLD and visual_presence_rate >= Settings.V3_VISUAL_PRESENCE_THRESHOLD:
                                     # 将计算出的质量均值作为该回合的 score
                                     rallies.append(ClipSegment(active_start_time, end_time, score=visual_quality_avg))
                                 else:

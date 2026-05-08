@@ -180,7 +180,7 @@ class BackgroundExtractor:
 class ShuttlecockTrackerV3:
     def __init__(self, model_path, video_path, device='cuda', confidence_threshold=None):
         self.device = torch.device(device)
-        self.confidence_threshold = confidence_threshold if confidence_threshold is not None else Settings.BALL_CONFIDENCE_THRESHOLD
+        self.confidence_threshold = confidence_threshold if confidence_threshold is not None else Settings.DETECTION_CONFIDENCE_THRESHOLD
         self.pos_history = collections.deque(maxlen=10) # 存储最近5帧的真实坐标
         # 修正：参数名改为 in_dim 以匹配你的 TrackNetV3 类定义
         # 注意：in_dim=27 (9帧*3通道), out_dim=8 是 TrackNetV3 模型架构固定参数
