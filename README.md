@@ -193,6 +193,9 @@ badminton_cutter/
 │   │   └── video_cutter.py      # 视频剪辑与合成
 │   ├── utils/             # 工具函数
 │   │   └── static_filter.py     # 静态物体过滤
+│   ├── kdenlive_generator/  # KDEnLive CSV 生成工具
+│   │   ├── generate_csv.py      # 生成 KDEnLive 使用的 CSV 文件
+│   │   └── kdenlive_generator.py # KDEnLive 项目生成器
 │   └── core/
 │       └── main.py            # 主程序入口
 ├── docs/                  # 设计文档
