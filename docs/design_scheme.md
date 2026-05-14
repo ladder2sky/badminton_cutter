@@ -43,7 +43,8 @@ badminton_cutter/
 │   └── design_scheme.md         # 本文件
 ├── requirements.txt
 ├── setup_models.py              # 模型下载/安装脚本
-└── analyze_ball_conf.py         # 球置信度分析工具（调试用）
+└── tools/
+    └── analyze_ball_conf.py     # 球置信度分析工具（调试用）
 ```
 
 ### 2.2 数据流

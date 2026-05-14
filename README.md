@@ -208,6 +208,86 @@ badminton_cutter/
 └── README.md
 ```
 
+## 🔧 辅助工具
+
+主流程之外，项目还提供了一些辅助工具，用于数据分析和视频后期编辑。
+
+### 1. ball_conf 分布分析工具 (`tools/analyze_ball_conf.py`)
+
+**用途**：对主程序分析生成的 `debug_frames.csv` 中的羽毛球检测置信度（`ball_conf`）列进行统计分析，帮助评估 TrackNet 模型在特定视频上的检测质量。
+
+**功能**：
+- 生成 `ball_conf` 直方图、核密度估计曲线、箱线图、累积分布函数图
+- 输出描述性统计（均值、标准差、中位数等）、分位数、各阈值概率
+- 可视化图表自动保存，统计报告打印到控制台
+
+**使用方法**：
+```bash
+# 分析默认路径 output/debug_frames.csv
+python tools/analyze_ball_conf.py
+
+# 指定 CSV 文件路径
+python tools/analyze_ball_conf.py --csv output/my_video/debug_frames.csv
+```
+
+| 参数 | 类型 | 说明 | 默认值 |
+|------|------|------|--------|
+| `--csv` | 可选 | debug_frames.csv 文件路径 | `output/debug_frames.csv` |
+
+---
+
+### 2. KDEnLive 项目生成工具 (`src/kdenlive_generator/`)
+
+**用途**：将主程序剪辑好的视频片段导出为 [KDEnLive](https://kdenlive.org/) 可编辑的项目文件。KDEnLive 是一款免费开源的非线性视频编辑器，通过该项目生成工具，你可以将自动剪辑的结果导入 KDEnLive 进行精细的后期编辑（调整片段顺序、添加字幕/水印、精细调色等）。
+
+**工作流程**：
+```
+output/{视频目录}/ 下的 .mp4 片段  →  generate_csv.py  →  CSV 清单文件  →  kdenlive_generator.py  →  .kdenlive 项目文件  →  KDEnLive 打开编辑
+```
+
+#### 步骤 1：生成 CSV 清单 (`generate_csv.py`)
+
+扫描指定视频目录下的所有 `.mp4` 片段，结合指定的 BGM 音频文件，生成 KDEnLive 所需的 CSV 清单。
+
+```bash
+python src/kdenlive_generator/generate_csv.py --video <视频目录名> --bgm <BGM文件名> --output <输出的CSV文件名>
+```
+
+| 参数 | 类型 | 说明 | 默认值 |
+|------|------|------|--------|
+| `--video` | 必填 | `output/` 下视频子目录的名称（例如：`asia_2026_final_shi_ayush`） | (必填) |
+| `--bgm` | 必填 | `output/bgm/` 下的 MP3 文件名（例如：`Delirium.mp3`） | (必填) |
+| `--output` | 必填 | 生成的 CSV 文件名（保存到 `kdenlive_scripts/` 目录） | (必填) |
+
+**示例**：
+```bash
+python src/kdenlive_generator/generate_csv.py --video asia_2026_final_shi_ayush --bgm Delirium.mp3 --output asia_2026_final.csv
+```
+
+#### 步骤 2：生成 KDEnLive 项目文件 (`kdenlive_generator.py`)
+
+读取 CSV 清单，自动计算视频/音频时长，基于 XML 模板生成包含 KenBurns 缩放平移效果、裁剪、Wipe 转场和音频淡出效果的完整 `.kdenlive` 项目文件。
+
+```bash
+python src/kdenlive_generator/kdenlive_generator.py --csv <CSV文件路径> --output <输出的.kdenlive文件路径>
+```
+
+| 参数 | 类型 | 说明 | 默认值 |
+|------|------|------|--------|
+| `--csv` | 可选 | 输入的 CSV 清单文件路径 | `kdenlive_scripts/test_input.csv` |
+| `--output` | 可选 | 输出的 `.kdenlive` 项目文件路径 | `kdenlive_scripts/auto_project.kdenlive` |
+
+**示例**：
+```bash
+# 使用默认路径
+python src/kdenlive_generator/kdenlive_generator.py
+
+# 指定输入输出
+python src/kdenlive_generator/kdenlive_generator.py --csv kdenlive_scripts/asia_2026_final.csv --output kdenlive_scripts/asia_2026_final.kdenlive
+```
+
+> **注意**：KDEnLive 的效果参数（KenBurns 缩放比例、裁剪边距、转场时长等）可在 `config/kdenlive_config.yaml` 中配置。项目分辨率和帧率也在该文件中设置。
+
 ## 💻 硬件要求
 
 | 组件 | CPU模式(最低) | GPU模式(推荐) |

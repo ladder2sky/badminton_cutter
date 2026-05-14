@@ -92,9 +92,9 @@ RALLY_GAP_THRESHOLD = 1.0              # 回合间隙阈值(秒)，短于此时�
 V3_LOOK_AHEAD_SECONDS = 2.0             # 死球观察期时长(秒)，向后观察的帧数用于判断球是否丢失
 V3_STILL_THRESHOLD_SECONDS = 2.0        # 球员静止判定时长(秒)，超过此时长认为球员已就位
 V3_MIN_RALLY_DURATION = 4.0             # V3模式最小回合时长(秒)，短于此时间的回合作废
-V3_PLAYER_COUNT_THRESHOLD = 3           # V3模式静止球员数量阈值，达到此数量认为球员就位
-V3_VISUAL_QUALITY_THRESHOLD = 0.72      # V3视觉质量平均阈值，低于此值认为视觉质量不足
-V3_VISUAL_PRESENCE_THRESHOLD = 0.35     # V3视觉存在率阈值，低于此值认为轨迹不连贯
+V3_PLAYER_COUNT_THRESHOLD = 3           # V3模式静止球员数量阈值，达到此数量认为球员就位， 非常重要的参数
+V3_VISUAL_QUALITY_THRESHOLD = 0.80     # V3视觉质量平均阈值，低于此值认为视觉质量不足， 非常重要的参数
+V3_VISUAL_PRESENCE_THRESHOLD = 0.40     # V3视觉存在率阈值，低于此值认为轨迹不连贯, 非常重要的参数
 
 
 # ==================== 视频处理配置 ====================

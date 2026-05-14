@@ -164,7 +164,7 @@ class BadmintonCutterEngine:
             cheer_events = self.audio_analyzer.detect_cheers()
             
         if self.debug:
-            self.rally_analyzer.initialize_debug_writer("debug_frames.csv", hit_events)
+            self.rally_analyzer.initialize_debug_writer(os.path.join(self.output_dir, "debug_frames.csv"), hit_events)
         
         # 2. 视频分析 (使用已有的 frame_gen 逻辑)
         frame_gen = self.processor.get_frame_generator()

@@ -1,16 +1,33 @@
 """
 对 debug_frames.csv 中 ball_conf 列为非0的分布进行概率分析
 """
-import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
-import matplotlib
-matplotlib.rcParams['font.sans-serif'] = ['SimHei']  # 中文支持
-matplotlib.rcParams['axes.unicode_minus'] = False
+import argparse
+import os
 
-# 读取CSV
+import matplotlib
+import numpy as np
+import pandas as pd
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+matplotlib.rcParams["font.sans-serif"] = ["SimHei"]
+matplotlib.rcParams["axes.unicode_minus"] = False
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--csv", type=str, required=True, help="debug_frames.csv path")
+parser.add_argument("--outdir", type=str, default=None, help="output directory")
+args = parser.parse_args()
+
+csv_path = os.path.abspath(args.csv)
+if not os.path.exists(csv_path):
+    raise FileNotFoundError(csv_path)
+
+outdir = os.path.abspath(args.outdir) if args.outdir else os.path.dirname(csv_path)
+os.makedirs(outdir, exist_ok=True)
+
 print("正在读取CSV文件...")
-df = pd.read_csv('wen_popov/debug_frames.csv')
+df = pd.read_csv(csv_path)
 
 print(f"总行数: {len(df)}")
 print(f"ball_conf 列非0行数: {len(df[df['ball_conf'] != 0])}")
@@ -87,8 +104,9 @@ for t in thresholds:
     axes[1, 1].axhline(pct/100, color='gray', linestyle=':', alpha=0.5)
 
 plt.tight_layout()
-plt.savefig('wen_popov/ball_conf_analysis.png', dpi=150, bbox_inches='tight')
-print(f"\n图表已保存至: wen_popov/ball_conf_analysis.png")
+plot_path = os.path.join(outdir, "ball_conf_analysis.png")
+plt.savefig(plot_path, dpi=150, bbox_inches="tight")
+print(f"\n图表已保存至: {plot_path}")
 plt.close()
 
 print("\n分析完成!")

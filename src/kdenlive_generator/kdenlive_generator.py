@@ -13,29 +13,37 @@ def _posix_abs_path(path: str) -> str:
     return os.path.abspath(path).replace("\\", "/")
 
 
+def _frames_to_tc(frames: int, fps: int) -> str:
+    if frames < 0:
+        frames = 0
+    fps_i = int(fps)
+    if fps_i <= 0:
+        raise ValueError(f"Invalid fps: {fps}")
+
+    h = frames // (fps_i * 3600)
+    rem = frames % (fps_i * 3600)
+    m = rem // (fps_i * 60)
+    rem = rem % (fps_i * 60)
+    s = rem // fps_i
+    f = rem % fps_i
+    return f"{h:02d}:{m:02d}:{s:02d}:{f:02d}"
+
+
 def _sec_to_tc(sec: float, fps: float) -> str:
+    fps_i = int(round(float(fps)))
+    if fps_i <= 0:
+        raise ValueError(f"Invalid fps: {fps}")
     if sec < 0:
         sec = 0.0
-    frames = int(round(sec * fps))
-    sec_q = frames / fps
-    h = int(sec_q // 3600)
-    m = int((sec_q % 3600) // 60)
-    s = int(sec_q % 60)
-    ms = int(round((sec_q - int(sec_q)) * 1000.0))
-    if ms >= 1000:
-        s += 1
-        ms -= 1000
-    if s >= 60:
-        m += 1
-        s -= 60
-    if m >= 60:
-        h += 1
-        m -= 60
-    return f"{h:02d}:{m:02d}:{s:02d}.{ms:03d}"
+    frames = int(round(float(sec) * fps_i))
+    return _frames_to_tc(frames, fps_i)
 
 
 def _duration_to_frames(duration_sec: float, fps: float) -> int:
-    return int(round(duration_sec * fps))
+    fps_i = int(round(float(fps)))
+    if fps_i <= 0:
+        raise ValueError(f"Invalid fps: {fps}")
+    return int(round(float(duration_sec) * fps_i))
 
 
 def _get_next_numeric_id(root: etree._Element, tag: str, prefix: str) -> int:
@@ -159,6 +167,9 @@ def main() -> None:
     project_w = int(config["project"]["width"])
     project_h = int(config["project"]["height"])
     fps = float(config["project"]["fps"])
+    fps_i = int(round(fps))
+    if abs(fps - fps_i) > 1e-6:
+        raise RuntimeError(f"Project fps must be an integer for frame-accurate timecodes, got: {fps}")
 
     transform_cfg = config["effects"]["transform"]
     crop_cfg = config["effects"]["crop"]
@@ -178,7 +189,9 @@ def main() -> None:
         raise RuntimeError("CSV must contain exactly one audio row (type=audio) for BGM")
 
     video_durations: list[float] = []
-    total_video_len = 0.0
+    video_out_indices: list[int] = []
+    video_len_frames: list[int] = []
+    total_video_frames = 0
     video_clips: list[VideoFileClip] = []
     try:
         for r in videos:
@@ -186,7 +199,16 @@ def main() -> None:
             video_clips.append(clip)
             d = float(clip.duration)
             video_durations.append(d)
-            total_video_len += d
+            nframes = getattr(clip.reader, "nframes", None)
+            if nframes is None:
+                raise RuntimeError(f"Failed to read nframes for video: {r['path']}")
+            nframes_i = int(nframes)
+            if nframes_i <= 0:
+                raise RuntimeError(f"Invalid nframes={nframes_i} for video: {r['path']}")
+            out_idx = nframes_i - 1
+            video_out_indices.append(out_idx)
+            video_len_frames.append(nframes_i)
+            total_video_frames += nframes_i
 
         bgm_path = audios[0]["path"]
         bgm_clip = AudioFileClip(bgm_path)
@@ -198,7 +220,10 @@ def main() -> None:
         for c in video_clips:
             c.close()
 
-    template_path = os.path.join(project_root, "kdenlive_scripts", "very_short.kdenlive")
+    bgm_out_idx = max(0, _duration_to_frames(bgm_len, fps_i) - 1)
+    bgm_len_frames = bgm_out_idx + 1
+
+    template_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "very_short.kdenlive")
     tree = etree.parse(template_path)
     root = tree.getroot()
 
@@ -215,7 +240,7 @@ def main() -> None:
             p.text = f"atsc_1080p_{int(round(fps))}"
 
     seq_tr = _find_sequence_tractor(root)
-    seq_out_tc = _sec_to_tc(total_video_len, fps)
+    seq_out_tc = _frames_to_tc(max(0, total_video_frames - 1), fps_i)
 
     for tr in root.iter("tractor"):
         _update_tractor_out(tr, seq_out_tc)
@@ -282,8 +307,8 @@ def main() -> None:
     bgm_chain = _make_chain(
         chain_id=bgm_chain_id,
         resource_path=bgm_path,
-        duration_sec=bgm_len,
-        fps=fps,
+        duration_sec=(bgm_out_idx / fps_i) if fps_i else bgm_len,
+        fps=fps_i,
         kdenlive_id=bgm_kid,
         clip_type=1,
         has_video=False,
@@ -292,18 +317,20 @@ def main() -> None:
     root.insert(0, bgm_chain)
     etree.SubElement(main_bin, "entry", producer=bgm_chain_id)
 
-    cumulative = 0.0
-    clip_end_times: list[float] = []
+    start_frame = 0
+    clip_end_frames: list[int] = []
     for i, r in enumerate(videos):
         chain_id = f"chain{i + 1}"
         kid = next_kid
         next_kid += 1
-        dur = video_durations[i]
+        out_idx = video_out_indices[i]
+        clip_frames = video_len_frames[i]
+        dur = out_idx / fps_i
         ch = _make_chain(
             chain_id=chain_id,
             resource_path=r["path"],
             duration_sec=dur,
-            fps=fps,
+            fps=fps_i,
             kdenlive_id=kid,
             clip_type=0,
             has_video=True,
@@ -315,7 +342,7 @@ def main() -> None:
         entry = etree.SubElement(
             playlist_video,
             "entry",
-            attrib={"in": "00:00:00.000", "out": _sec_to_tc(dur, fps), "producer": chain_id},
+            attrib={"in": _frames_to_tc(0, fps_i), "out": _frames_to_tc(out_idx, fps_i), "producer": chain_id},
         )
         _set_prop(entry, "kdenlive:id", str(kid))
         _set_prop(entry, "kdenlive:activeeffect", "0")
@@ -327,15 +354,15 @@ def main() -> None:
         _set_prop(qt, "compositing", "0")
         _set_prop(qt, "distort", "0")
 
-        t0 = 0.0
-        t1 = dur / 2.0
-        t2 = dur
+        t0 = 0
+        t1 = out_idx // 2
+        t2 = out_idx
         r0 = _rect_from_transform(transform_cfg["start"]["scale"], transform_cfg["start"]["x"], transform_cfg["start"]["y"], project_w, project_h)
         r1 = _rect_from_transform(transform_cfg["middle"]["scale"], transform_cfg["middle"]["x"], transform_cfg["middle"]["y"], project_w, project_h)
         r2 = _rect_from_transform(transform_cfg["end"]["scale"], transform_cfg["end"]["x"], transform_cfg["end"]["y"], project_w, project_h)
-        rect = f"{_sec_to_tc(t0, fps)}={r0};{_sec_to_tc(t1, fps)}={r1};{_sec_to_tc(t2, fps)}={r2}"
+        rect = f"{_frames_to_tc(t0, fps_i)}={r0};{_frames_to_tc(t1, fps_i)}={r1};{_frames_to_tc(t2, fps_i)}={r2}"
         _set_prop(qt, "rect", rect)
-        rot = f"{_sec_to_tc(t0, fps)}=0;{_sec_to_tc(t1, fps)}=0;{_sec_to_tc(t2, fps)}=0"
+        rot = f"{_frames_to_tc(t0, fps_i)}=0;{_frames_to_tc(t1, fps_i)}=0;{_frames_to_tc(t2, fps_i)}=0"
         _set_prop(qt, "rotation", rot)
         _set_prop(qt, "kdenlive:collapsed", "0")
 
@@ -355,34 +382,36 @@ def main() -> None:
             a_entry = etree.SubElement(
                 playlist_clip_audio,
                 "entry",
-                attrib={"in": "00:00:00.000", "out": _sec_to_tc(dur, fps), "producer": chain_id},
+                attrib={"in": _frames_to_tc(0, fps_i), "out": _frames_to_tc(out_idx, fps_i), "producer": chain_id},
             )
             _set_prop(a_entry, "kdenlive:id", str(kid))
             _set_prop(a_entry, "kdenlive:activeeffect", "0")
 
-        cumulative += dur
-        clip_end_times.append(cumulative)
+        end_frame = start_frame + out_idx
+        clip_end_frames.append(end_frame)
+        start_frame += clip_frames
 
-    remaining = total_video_len
-    while remaining > 0.0:
-        seg = min(bgm_len, remaining)
+    remaining_frames = total_video_frames
+    while remaining_frames > 0:
+        seg_len_frames = min(bgm_len_frames, remaining_frames)
+        seg_out = seg_len_frames - 1
         entry = etree.SubElement(
             playlist_audio,
             "entry",
-            attrib={"in": "00:00:00.000", "out": _sec_to_tc(seg, fps), "producer": bgm_chain_id},
+            attrib={"in": _frames_to_tc(0, fps_i), "out": _frames_to_tc(seg_out, fps_i), "producer": bgm_chain_id},
         )
         _set_prop(entry, "kdenlive:id", str(bgm_kid))
         _set_prop(entry, "kdenlive:activeeffect", "0")
-        remaining -= seg
-        if remaining <= 0.0 and audio_fade_out_duration > 0:
-            fade_dur = min(audio_fade_out_duration, seg)
-            fi = seg - fade_dur
-            fo = seg
+        remaining_frames -= seg_len_frames
+        if remaining_frames <= 0 and audio_fade_out_duration > 0:
+            fade_len_frames = min(max(1, int(round(float(audio_fade_out_duration) * fps_i))), seg_len_frames)
+            fi_frames = seg_len_frames - fade_len_frames
+            fo_frames = seg_out
             flt = etree.SubElement(
                 entry,
                 "filter",
                 id=alloc_filter_id(),
-                attrib={"in": _sec_to_tc(fi, fps), "out": _sec_to_tc(fo, fps)},
+                attrib={"in": _frames_to_tc(fi_frames, fps_i), "out": _frames_to_tc(fo_frames, fps_i)},
             )
             _set_prop(flt, "window", "75")
             _set_prop(flt, "max_gain", "20dB")
@@ -399,20 +428,21 @@ def main() -> None:
                 seq_tr.remove(tr)
                 break
 
-    wipe_dur = max(0.0, wipe_duration)
-    for end_t in clip_end_times:
-        if wipe_dur <= 0.0:
+    wipe_len_frames = max(0, int(round(float(wipe_duration) * fps_i)))
+    wipe_out = max(0, wipe_len_frames - 1)
+    for end_f in clip_end_frames:
+        if wipe_len_frames <= 0:
             continue
-        in_t = max(0.0, end_t - wipe_dur)
+        in_f = max(0, end_f - wipe_out)
         tr = etree.SubElement(
             seq_tr,
             "transition",
             id=alloc_transition_id(),
-            attrib={"in": _sec_to_tc(in_t, fps), "out": _sec_to_tc(end_t, fps)},
+            attrib={"in": _frames_to_tc(in_f, fps_i), "out": _frames_to_tc(end_f, fps_i)},
         )
         _set_prop(tr, "a_track", "0")
         _set_prop(tr, "b_track", "3")
-        geom = f"{_sec_to_tc(0.0, fps)}=0% 0% 100% 100% 100%;{_sec_to_tc(wipe_dur, fps)}=0% 0% 100% 100% 0%"
+        geom = f"{_frames_to_tc(0, fps_i)}=0% 0% 100% 100% 100%;{_frames_to_tc(wipe_len_frames, fps_i)}=0% 0% 100% 100% 0%"
         _set_prop(tr, "geometry", geom)
         _set_prop(tr, "factory", "loader")
         _set_prop(tr, "aligned", "0")

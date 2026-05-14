@@ -65,3 +65,16 @@ generate_debug_screenshots.py
 # OS
 .DS_Store
 Thumbs.db
+
+# 输入视频目录
+input/
+
+# KDEnLive 生成的输出文件
+kdenlive_scripts/*.csv
+kdenlive_scripts/*.kdenlive
+
+# 例外：模板文件需要保留在版本控制中
+!src/kdenlive_generator/templates/very_short.kdenlive
+
+# KDEnLive clips 片段目录
+kdenlive_scripts/clips/
