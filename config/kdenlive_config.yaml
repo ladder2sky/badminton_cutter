@@ -1,7 +1,7 @@
 project:
   width: 1920
   height: 1080
-  fps: 25
+  fps: 30
 
 effects:
   transform:
@@ -18,7 +18,7 @@ effects:
       x: 30
       y: 10
   crop:
-    left: 64
-    right: 174
+    left: 10
+    right: 10
   wipe_duration: 1.0
   audio_fade_out_duration: 2.0
