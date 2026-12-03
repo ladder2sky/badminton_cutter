@@ -28,9 +28,7 @@ debug_frames.csv
 debug_screenshots/
 *.log
 
-# Model weights (large files)
-weights/
-*.pt
+# Model weights (large files) - managed by Git LFS under weights/
 *.pth
 *.onnx
 
