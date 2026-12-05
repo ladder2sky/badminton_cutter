@@ -11,7 +11,7 @@ import os
 from PySide6.QtWidgets import (QWidget, QHBoxLayout, QComboBox, QPushButton,
                                QFileDialog, QLabel)
 
-from config.paths import writable_dir
+from config.paths import resource_path, writable_dir
 
 AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".flac")
 AUDIO_FILTER = "音频文件 (*.mp3 *.wav *.m4a *.aac *.flac);;所有文件 (*.*)"
@@ -44,16 +44,25 @@ class ExportPanel(QWidget):
         self.refresh_bgm_list()
 
     def refresh_bgm_list(self):
-        """从 <output 根>/bgm 目录加载可选 BGM(保留用户此前的手动选择)。"""
-        bgm_dir = writable_dir("output", "bgm")
+        """加载可选 BGM(保留用户此前的手动选择)。
+
+        同时扫描可写目录与只读资源目录：开发环境两者同为仓库 output/bgm，
+        打包后前者为 %LOCALAPPDATA%\\BadmintonCutter\\output\\bgm、后者为程序内置 BGM。
+        """
+        search_dirs = [writable_dir("output", "bgm"), resource_path("output", "bgm")]
         current = self.bgm_combo.currentData()
 
         self.bgm_combo.clear()
         self.bgm_combo.addItem("（请选择或浏览 BGM）", "")
-        if os.path.isdir(bgm_dir):
+        seen = set()
+        for bgm_dir in search_dirs:
+            if not os.path.isdir(bgm_dir):
+                continue
             for name in sorted(os.listdir(bgm_dir)):
-                if name.lower().endswith(AUDIO_EXTS):
-                    self.bgm_combo.addItem(name, os.path.join(bgm_dir, name))
+                path = os.path.abspath(os.path.join(bgm_dir, name))
+                if name.lower().endswith(AUDIO_EXTS) and path not in seen:
+                    seen.add(path)
+                    self.bgm_combo.addItem(name, path)
 
         if current:
             idx = self.bgm_combo.findData(current)

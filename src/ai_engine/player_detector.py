@@ -2,6 +2,7 @@ import cv2
 import torch
 import numpy as np
 from ultralytics import YOLO
+from config.paths import resource_path
 from config.settings import Settings
 
 class PlayerDetector:
@@ -9,13 +10,15 @@ class PlayerDetector:
     使用 YOLOv8 进行运动员检测的模块。
     支持自动切换 GPU/CPU，并针对 'person' 类别进行过滤。
     """
-    def __init__(self, model_path='yolov8n.pt', conf_thres=None, device=None):
+    def __init__(self, model_path=None, conf_thres=None, device=None):
         """
         初始化检测器。
-        :param model_path: 模型路径，默认使用 YOLOv8n
+        :param model_path: 模型路径，默认按资源目录定位内置 yolov8n.pt
         :param conf_thres: 置信度阈值
         :param device: 指定设备 ('cuda', 'cpu')，None则自动检测
         """
+        if model_path is None:
+            model_path = resource_path("yolov8n.pt")
         self.device = device if device else ('cuda' if torch.cuda.is_available() else 'cpu')
         print(f"[PlayerDetector] Loading model on device: {self.device}")
         
