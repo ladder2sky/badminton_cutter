@@ -5,12 +5,46 @@
 
 用法示例:
     python generate_kdenlive_csv.py --video asia_2026_final_shi_ayush --bgm Delirium.mp3 --output asia_2026_final.csv
+
+也提供 generate_csv() 函数，供 GUI/流水线按“勾选片段”直接生成，而无需扫描整个目录。
 """
 
 import argparse
 import csv
 import os
 import sys
+
+
+def generate_csv(clip_paths, bgm_path, output_csv):
+    """
+    根据显式的片段列表与 BGM 路径写出 KDEnLive 所需的 CSV。
+
+    :param clip_paths: 视频片段绝对(或相对)路径列表，按播放顺序排列
+    :param bgm_path: BGM 音频文件路径
+    :param output_csv: 输出 CSV 文件路径
+    :return: 输出的 CSV 路径
+    """
+    if not clip_paths:
+        raise ValueError("clip_paths 不能为空")
+    if not os.path.isfile(bgm_path):
+        raise FileNotFoundError(f"BGM 文件不存在: {bgm_path}")
+
+    out_dir = os.path.dirname(os.path.abspath(output_csv))
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+
+    with open(output_csv, "w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.writer(f)
+        writer.writerow(["index", "type", "track", "path"])
+
+        # 视频行
+        for idx, clip in enumerate(clip_paths, start=1):
+            writer.writerow([idx, "video", "V1", os.path.abspath(clip)])
+
+        # 音频行
+        writer.writerow([100, "audio", "A1", os.path.abspath(bgm_path)])
+
+    return output_csv
 
 
 def main():
@@ -37,7 +71,6 @@ def main():
 
     # 输出 CSV 文件路径
     output_dir = os.path.join(project_root, "kdenlive_scripts")
-    os.makedirs(output_dir, exist_ok=True)
     output_csv = os.path.join(output_dir, args.output)
 
     # 收集视频文件并按名称排序
@@ -46,24 +79,11 @@ def main():
         print(f"错误: 在目录 {video_dir} 中未找到 .mp4 文件")
         sys.exit(1)
 
-    # 构建绝对路径
-    bgm_abs_path = os.path.abspath(bgm_file)
-
-    # 写入 CSV
-    with open(output_csv, "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.writer(f)
-        writer.writerow(["index", "type", "track", "path"])
-
-        # 写入视频行
-        for idx, vid in enumerate(video_files, start=1):
-            video_abs_path = os.path.abspath(os.path.join(video_dir, vid))
-            writer.writerow([idx, "video", "V1", video_abs_path])
-
-        # 写入音频行
-        writer.writerow([100, "audio", "A1", bgm_abs_path])
+    clip_paths = [os.path.join(video_dir, v) for v in video_files]
+    generate_csv(clip_paths, bgm_file, output_csv)
 
     print(f"CSV 文件已生成: {output_csv}")
-    print(f"  视频文件数: {len(video_files)}")
+    print(f"  视频文件数: {len(clip_paths)}")
     print(f"  BGM: {args.bgm}")
 
 

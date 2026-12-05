@@ -12,6 +12,7 @@ GUI 适配层
 GUI 只依赖本模块，不直接 import 引擎实现，便于后续替换与单元测试。
 ===============================================================================
 """
+import os
 from typing import Callable, List, Optional, Tuple
 
 from config.paths import writable_dir
@@ -40,6 +41,8 @@ class BadmintonPipeline:
         """
         self.video_path = video_path
         self.output_dir = writable_dir("output", output_name)
+        self.log_callback = log_callback
+        self.stage_callback = stage_callback
 
         self._engine_kwargs = dict(
             video_path=video_path,
@@ -79,3 +82,72 @@ class BadmintonPipeline:
         :param merge_clips: 是否合并为高光视频
         """
         self._engine_instance().generate(segments, separate_clips=separate_clips, merge_clips=merge_clips)
+
+    # ---------------- 阶段二：面向“勾选结果”的导出 ----------------
+    def generate_highlights(self, segments: List[Tuple[float, float]],
+                            output_filename: str = "highlights.mp4") -> str:
+        """
+        将勾选片段合并为高光视频(使用源视频音频)，返回输出文件路径。
+        :param segments: [(start, end), ...]
+        :param output_filename: 输出文件名
+        """
+        from src.output.video_cutter import VideoCutter
+
+        if not segments:
+            raise ValueError("没有可生成的片段")
+
+        self._stage("生成高光视频")
+        self._log(f"[Pipeline] 合并 {len(segments)} 个片段 -> {output_filename}")
+        cutter = VideoCutter(self.video_path, self.output_dir)
+        cutter.cut_and_merge(segments, output_filename)
+
+        out_path = os.path.join(self.output_dir, output_filename)
+        self._log(f"[Pipeline] 高光视频已生成: {out_path}")
+        return out_path
+
+    def generate_kdenlive_project(self, segments: List[Tuple[float, float]],
+                                  bgm_path: str, project_name: str) -> str:
+        """
+        针对勾选的回合生成 KDEnLive 项目：
+        先为每个片段生成独立视频(供项目引用) -> 写 CSV -> 基于模板生成 .kdenlive。
+        :param segments: 勾选的 [(start, end), ...]
+        :param bgm_path: BGM 音频文件路径
+        :param project_name: 项目名(同时作为 CSV/.kdenlive 文件名)
+        :return: 生成的 .kdenlive 文件路径
+        """
+        from src.output.video_cutter import VideoCutter
+        from src.kdenlive_generator.generate_csv import generate_csv
+        from src.kdenlive_generator.kdenlive_generator import generate_project
+
+        if not segments:
+            raise ValueError("没有可生成的片段")
+        if not bgm_path or not os.path.isfile(bgm_path):
+            raise FileNotFoundError(f"BGM 文件不存在: {bgm_path}")
+
+        self._stage("生成 kdenlive 项目")
+        self._log(f"[Pipeline] 为 {len(segments)} 个回合生成独立片段…")
+        cutter = VideoCutter(self.video_path, self.output_dir)
+        clip_paths = cutter.cut_separate_clips(segments, output_prefix="rally")
+        if not clip_paths:
+            raise RuntimeError("片段生成失败，无法继续生成 kdenlive 项目")
+
+        scripts_dir = writable_dir("kdenlive_scripts")
+        csv_path = os.path.join(scripts_dir, f"{project_name}.csv")
+        kdenlive_path = os.path.join(scripts_dir, f"{project_name}.kdenlive")
+
+        generate_csv(clip_paths, bgm_path, csv_path)
+        self._log(f"[Pipeline] CSV 已生成: {csv_path}")
+        generate_project(csv_path, kdenlive_path)
+        self._log(f"[Pipeline] kdenlive 项目已生成: {kdenlive_path}")
+        return kdenlive_path
+
+    # ---------------- 回调辅助 ----------------
+    def _log(self, message: str):
+        print(message)
+        if self.log_callback:
+            self.log_callback(message)
+
+    def _stage(self, name: str):
+        self._log(f"[Stage] {name}")
+        if self.stage_callback:
+            self.stage_callback(name)

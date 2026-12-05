@@ -6,7 +6,12 @@ from typing import Optional
 import pandas as pd
 import yaml
 from lxml import etree
-from moviepy.editor import AudioFileClip, VideoFileClip
+try:
+    # 兼容 MoviePy 2.x
+    from moviepy import AudioFileClip, VideoFileClip
+except ImportError:
+    # 兼容 MoviePy 1.x
+    from moviepy.editor import AudioFileClip, VideoFileClip
 
 
 def _posix_abs_path(path: str) -> str:
@@ -149,14 +154,13 @@ def _update_tractor_out(tr: etree._Element, out_tc: str) -> None:
             p.text = out_tc
 
 
-def main() -> None:
-    import argparse
+def generate_project(csv_path: Optional[str] = None, output_path: Optional[str] = None) -> str:
+    """
+    读取 CSV 清单，基于模板生成 .kdenlive 项目文件，返回生成的文件路径。
 
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--csv", type=str, default=None, help="Input CSV path")
-    parser.add_argument("--output", type=str, default=None, help="Output .kdenlive path")
-    args = parser.parse_args()
-
+    :param csv_path: 输入 CSV 路径，缺省为 kdenlive_scripts/test_input.csv
+    :param output_path: 输出 .kdenlive 路径，缺省为 kdenlive_scripts/auto_project.kdenlive
+    """
     script_dir = os.path.dirname(os.path.abspath(__file__))
     project_root = os.path.dirname(os.path.dirname(script_dir))
 
@@ -176,7 +180,7 @@ def main() -> None:
     wipe_duration = float(config["effects"]["wipe_duration"])
     audio_fade_out_duration = float(config["effects"].get("audio_fade_out_duration", 2.0))
 
-    csv_path = args.csv or os.path.join(project_root, "kdenlive_scripts", "test_input.csv")
+    csv_path = csv_path or os.path.join(project_root, "kdenlive_scripts", "test_input.csv")
     df = pd.read_csv(csv_path).sort_values("index")
     df["type"] = df["type"].astype(str).str.strip().str.lower()
     videos = df[df["type"] == "video"].to_dict("records")
@@ -201,6 +205,12 @@ def main() -> None:
             video_durations.append(d)
             nframes = getattr(clip.reader, "nframes", None)
             if nframes is None:
+                # MoviePy 2.x 将 nframes 改名为 n_frames
+                nframes = getattr(clip.reader, "n_frames", None)
+            if nframes is None:
+                # 兜底：按 时长 × 帧率 估算
+                nframes = int(round(float(d) * fps_i))
+            if not nframes:
                 raise RuntimeError(f"Failed to read nframes for video: {r['path']}")
             nframes_i = int(nframes)
             if nframes_i <= 0:
@@ -458,12 +468,23 @@ def main() -> None:
         if p.get("name") == "kdenlive:sequenceproperties.groups":
             p.text = "[]"
 
-    output_path = args.output or os.path.join(project_root, "kdenlive_scripts", "auto_project.kdenlive")
+    output_path = output_path or os.path.join(project_root, "kdenlive_scripts", "auto_project.kdenlive")
     out_dir = os.path.dirname(os.path.abspath(output_path))
     if out_dir and not os.path.exists(out_dir):
         os.makedirs(out_dir)
     tree.write(output_path, encoding="utf-8", xml_declaration=True, pretty_print=True)
     print(output_path)
+    return output_path
+
+
+def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--csv", type=str, default=None, help="Input CSV path")
+    parser.add_argument("--output", type=str, default=None, help="Output .kdenlive path")
+    args = parser.parse_args()
+    generate_project(args.csv, args.output)
 
 
 if __name__ == "__main__":

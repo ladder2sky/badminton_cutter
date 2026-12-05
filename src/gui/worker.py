@@ -56,3 +56,39 @@ class AnalyzeWorker(QThread):
         except Exception as exc:  # 兜底：任何异常都回传，避免线程静默崩溃
             self.log.emit(traceback.format_exc())
             self.failed.emit(str(exc))
+
+
+class GenerationWorker(QThread):
+    """执行「生成」(阶段二)：高光视频 / kdenlive 项目。"""
+
+    log = Signal(str)            # 日志行
+    stage = Signal(str)          # 当前阶段名
+    finished_ok = Signal(dict)   # 生成完成，{名称: 输出路径}
+    failed = Signal(str)         # 出错，携带错误信息
+
+    def __init__(self, params: dict, parent=None):
+        super().__init__(parent)
+        self.params = params
+
+    def run(self):
+        try:
+            from src.core.engine_adapter import BadmintonPipeline
+
+            p = self.params
+            # 仅用于路径解析与导出，构造很轻(引擎惰性加载)，无需重新加载模型
+            pipe = BadmintonPipeline(
+                p["video_path"], p["output_name"],
+                log_callback=self.log.emit,
+                stage_callback=self.stage.emit,
+            )
+
+            results = {}
+            if p.get("do_highlights"):
+                results["highlights"] = pipe.generate_highlights(p["segments"])
+            if p.get("do_kdenlive"):
+                results["kdenlive"] = pipe.generate_kdenlive_project(
+                    p["segments"], p["bgm_path"], p["project_name"])
+            self.finished_ok.emit(results)
+        except Exception as exc:  # 兜底：任何异常都回传，避免线程静默崩溃
+            self.log.emit(traceback.format_exc())
+            self.failed.emit(str(exc))

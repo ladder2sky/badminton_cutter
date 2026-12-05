@@ -117,13 +117,15 @@ class VideoCutter:
         """
         为每个回合生成独立的视频文件。
         输出文件名格式: rally_01.mp4, rally_02.mp4, ...
+        返回成功生成的文件路径列表(与传入 segments 顺序一致)，供后续生成 kdenlive 项目引用。
         """
         if not segments:
             print("[VideoCutter] No segments provided.")
-            return
+            return []
 
         use_ffmpeg = self._check_ffmpeg()
-        
+        output_paths: List[str] = []
+
         for i, (start, end) in enumerate(segments):
             output_name = f"{output_prefix}_{i+1:02d}.mp4"
             output_path = os.path.join(self.output_dir, output_name)
@@ -134,10 +136,13 @@ class VideoCutter:
                 else:
                     self._cut_single_clip_moviepy(start, end, output_path)
                 print(f"[VideoCutter] Saved: {output_name}")
+                output_paths.append(output_path)
             except Exception as e:
                 print(f"[VideoCutter] Error processing rally {i+1}: {e}")
             
             print(f"[VideoCutter] Processed rally {i+1}/{len(segments)}: {start:.2f}s - {end:.2f}s")
+
+        return output_paths
 
     def _cut_single_clip_ffmpeg(self, start: float, end: float, output_path: str):
         """使用 ffmpeg 切割单个片段"""
