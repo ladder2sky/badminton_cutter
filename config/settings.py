@@ -12,15 +12,17 @@
 ===============================================================================
 """
 
-# ==================== 路径配置 ====================
-# 控制输入输出目录
-# 引用位置: src/core/main.py
-INPUT_DIR = "input/"                    # 视频输入文件夹
-OUTPUT_DIR = "output/"                  # 结果输出文件夹
+from config.paths import resource_path, writable_dir
 
-# 模型权重文件路径
+# ==================== 路径配置 ====================
+# 输入输出目录与只读资源统一由 config/paths.py 解析为绝对路径，
+# 兼容「开发环境」与「PyInstaller 打包」两种运行方式。
+INPUT_DIR = resource_path("input")       # 视频输入文件夹（只读资源）
+OUTPUT_DIR = writable_dir("output")      # 结果输出文件夹（可写数据）
+
+# 模型权重文件路径（随程序打包的只读资源）
 # 引用位置: src/core/main.py
-TRACKNET_V3_WEIGHTS_PATH = "weights/TrackNet_best.pt"    # TrackNet V3 模型权重文件
+TRACKNET_V3_WEIGHTS_PATH = resource_path("weights", "TrackNet_best.pt")
 
 
 # ==================== 模型推理配置 ====================
@@ -89,8 +91,8 @@ class Settings:
     """统一配置类，支持 Settings.PARAM_NAME 风格访问"""
     
     # 路径配置
-    INPUT_DIR = "input/"
-    OUTPUT_DIR = "output/"
+    INPUT_DIR = INPUT_DIR
+    OUTPUT_DIR = OUTPUT_DIR
     TRACKNET_V3_WEIGHTS_PATH = TRACKNET_V3_WEIGHTS_PATH
     
     # 模型输入尺寸 (TrackNetV3)

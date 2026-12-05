@@ -1,27 +1,26 @@
 import sys
 import os
 
-# Set ULTRALYTICS_CONFIG_DIR to local directory to avoid permission errors
-local_config_dir = os.path.join(os.getcwd(), '.ultralytics_config')
+# 添加项目根目录到 python path (须在导入 config/src 之前)
+sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+from config.paths import writable_dir
+
+# Ultralytics 配置目录指向可写位置，避免打包后写入只读安装目录或权限报错
+local_config_dir = writable_dir('.ultralytics_config')
 os.environ['ULTRALYTICS_CONFIG_DIR'] = local_config_dir
 os.environ['YOLO_CONFIG_DIR'] = local_config_dir
-os.environ['ULTRALYTICS_NO_AUTOINSTALL'] = '1' # Disable auto-install of dependencies
-if not os.path.exists(local_config_dir):
-    os.makedirs(local_config_dir)
+os.environ['ULTRALYTICS_NO_AUTOINSTALL'] = '1'  # 禁止自动安装依赖
 
 import cv2
 import time
-from typing import List, Dict
-
-# 添加项目根目录到 python path
-sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from typing import List, Optional, Callable, Tuple
 
 from src.ai_engine.player_detector import PlayerDetector
 from src.ai_engine.tracknetv3 import ShuttlecockTrackerV3 # 导入 V3 类
 from src.decision.rally_analyzer import RallyAnalyzer
 from src.input.video_processor import VideoProcessor
 from src.output.video_cutter import VideoCutter
-from src.utils.static_filter import StaticFilter
 import argparse
 import re
 from config.settings import Settings
@@ -86,7 +85,15 @@ def parse_time(time_str):
 class BadmintonCutterEngine:
     def __init__(self, video_path, output_dir, use_gpu=False, max_frames=None, start_time=0, end_time=None,
                    camera_pos='center', skip_frames=0, generate_video=False, save_screenshots=False,
-                   debug=False, merge_rallies=False, separate_clips=False, merge_clips=False):
+                   debug=False, merge_rallies=False, separate_clips=False, merge_clips=False,
+                   log_callback: Optional[Callable[[str], None]] = None,
+                   progress_callback: Optional[Callable[[int, int], None]] = None,
+                   stage_callback: Optional[Callable[[str], None]] = None):
+        # 回调接口：供 CLI(默认空) 与 GUI 使用；CLI 下均为 None，仅打印到控制台
+        self.log_callback = log_callback
+        self.progress_callback = progress_callback
+        self.stage_callback = stage_callback
+
         self.video_path = video_path
         self.output_dir = output_dir
         self.use_gpu = use_gpu
@@ -115,7 +122,7 @@ class BadmintonCutterEngine:
         
         # 0. 初始化模块
         device_str = 'cuda' if use_gpu else 'cpu'
-        print(f"[Engine] Initializing modules on {device_str} using TrackNet V3...")
+        self._log(f"[Engine] Initializing modules on {device_str} using TrackNet V3...")
         self.processor = VideoProcessor(video_path, resize_dim=self.inference_size, 
                                         start_time=self.start_time, end_time=self.end_time)
         self.detector = PlayerDetector(device=device_str)
@@ -123,7 +130,7 @@ class BadmintonCutterEngine:
         # 加载 TrackNet V3 权重
         tracknet_weights = Settings.TRACKNET_V3_WEIGHTS_PATH
         self.tracker = ShuttlecockTrackerV3(model_path=tracknet_weights, video_path=video_path, device=device_str)
-        print(f"[Engine] TrackNetV3 loaded with weights: {tracknet_weights}")
+        self._log(f"[Engine] TrackNetV3 loaded with weights: {tracknet_weights}")
 
         # 决策分析器
         self.rally_analyzer = RallyAnalyzer(config={
@@ -136,26 +143,54 @@ class BadmintonCutterEngine:
             'merge_rallies': merge_rallies
         })
 
-    def run(self):
-        start_time_total = time.time()
-        
+    # ---------------- 回调辅助 ----------------
+    def _log(self, message: str):
+        """统一日志输出：打印到控制台，并回调给调用方(GUI)。"""
+        print(message)
+        if self.log_callback:
+            self.log_callback(message)
+
+    def _progress(self, current: int, total: int):
+        """汇报处理进度 (已处理帧数 / 总帧数)。"""
+        if self.progress_callback:
+            self.progress_callback(current, total)
+
+    def _stage(self, name: str):
+        """切换阶段：分析视频 / 生成视频。"""
+        self._log(f"[Stage] {name}")
+        if self.stage_callback:
+            self.stage_callback(name)
+
+    # ---------------- 阶段一：分析 ----------------
+    def analyze(self) -> List:
+        """
+        逐帧推理并基于 TrackNet V3 逻辑分段，返回回合(ClipSegment)列表。
+        只做分析、不生成视频，便于 GUI 先展示回合列表、再由用户决定裁剪哪些。
+        """
+        self._stage("分析视频")
+
         # 1. 调试写入器初始化
         if self.debug:
             self.rally_analyzer.initialize_debug_writer(os.path.join(self.output_dir, "debug_frames.csv"))
-        
+
         # 2. 视频分析 (使用已有的 frame_gen 逻辑)
         frame_gen = self.processor.get_frame_generator()
         fps = self.processor.fps
-        
+
+        # 总帧数用于进度回调 (依据处理区间；若限制了 max_frames 则取两者较小值)
+        total_frames = max(0, int((self.processor.end_time - self.processor.start_time) * fps))
+        if self.max_frames:
+            total_frames = min(total_frames, self.max_frames) if total_frames else self.max_frames
+
         # 初始化预览视频写入
         fourcc = cv2.VideoWriter_fourcc(*'mp4v')
         out_path = os.path.join(self.output_dir, "debug_preview.mp4")
         out_writer = cv2.VideoWriter(out_path, fourcc, fps, self.inference_size) if self.debug else None
-        
-        video_events = [] 
+
+        video_events = []
         processed_count = 0
 
-        print(f"[Engine] Starting video processing...")
+        self._log("[Engine] Starting video processing...")
         try:
             # 这里的 frame_gen 已经处理了跳帧和起始时间
             for original_frame, small_frame, frame_id in frame_gen:
@@ -164,11 +199,11 @@ class BadmintonCutterEngine:
 
                 # --- 核心推理逻辑 ---
                 ball_pos, ball_conf, ball_speed = self.tracker.predict(small_frame)
-                
+
                 # 球员检测
                 raw_detections = self.detector.detect(small_frame)
                 player_count = len(raw_detections)
-                
+
                 # 构造数据
                 event_data = {
                     "frame_id": frame_id,
@@ -179,78 +214,83 @@ class BadmintonCutterEngine:
                     "player_count": player_count
                 }
                 video_events.append(event_data)
-                
-                # 将这一帧的数据实时写入 CSV (仅 debug 模式)
+
+                # 将这一帧的数据实时写入 CSV，并绘制预览图 (仅 debug 模式)
                 if self.debug:
-                    self.rally_analyzer.write_debug_frame(event_data) 
-                
-                # 绘制预览图 (仅 debug 模式)
-                if self.debug:
+                    self.rally_analyzer.write_debug_frame(event_data)
                     debug_frame = self.detector.draw_detections(small_frame, raw_detections)
                     if ball_pos:
                         cv2.circle(debug_frame, ball_pos, 5, (0, 0, 255), -1)
                     out_writer.write(debug_frame)
 
                 processed_count += 1
+                if total_frames:
+                    self._progress(processed_count, total_frames)
                 if processed_count % 100 == 0:
-                    print(f"Processed {processed_count} frames...")
+                    self._log(f"Processed {processed_count} frames...")
 
         except Exception as e:
-            print(f"Error during processing: {e}")
-        
+            self._log(f"Error during processing: {e}")
+
         # --- 释放资源 ---
         if self.debug:
             out_writer.release()
             self.rally_analyzer.close_debug_writer()
         self.processor.release()
-        
+
         # 3. 综合决策
-        print(f"[Engine] Analyzing rallies using V3 logic...")
+        self._log("[Engine] Analyzing rallies using V3 logic...")
         rallies = self.rally_analyzer.analyze_v3(video_events, fps=fps)
-        
-        print(f"\n[Result] Self-inspection (TrackNet V3):")
+
+        self._log("[Result] Self-inspection (TrackNet V3):")
         for i, rally in enumerate(rallies):
-            print(f"Rally #{i+1} | {rally.start_time:.2f}s - {rally.end_time:.2f}s | Score: {rally.score:.2f}")
+            self._log(f"Rally #{i+1} | {rally.start_time:.2f}s - {rally.end_time:.2f}s | Score: {rally.score:.2f}")
+        self._log(f"[Engine] Analysis finished: {len(rallies)} rally(ies) detected.")
 
-        # 4. 生成视频
-        if self.generate_video and rallies:
-            clips_data = [(r.start_time, r.end_time) for r in rallies]
-            cutter = VideoCutter(self.video_path, self.output_dir)
-            
-            # 根据参数决定生成方式
-            if self.separate_clips:
-                # 为每个回合生成独立的视频文件
-                print("[Engine] Generating separate clip files for each rally...")
-                cutter.cut_separate_clips(clips_data, output_prefix="rally")
-                print(f"  Generated {len(clips_data)} separate clip files.")
-            
-            if self.merge_clips:
-                # 将所有回合合并为一个高光视频
-                print("[Engine] Merging all rallies into highlights video...")
-                cutter.cut_and_merge(clips_data, "highlights.mp4")
-            elif not self.separate_clips:
-                # 默认行为：合并为一个高光视频
-                print("[Engine] Generating highlights video...")
-                cutter.cut_and_merge(clips_data, "highlights.mp4")
-            
-        total_time = time.time() - start_time_total
-        if self.debug:
-            print(f"Complete. Time: {total_time:.2f}s. Preview: {out_path}")
-        else:
-            print(f"Complete. Time: {total_time:.2f}s.")
+        return rallies
 
-    def process_results(self, video_events, start_time_total):
-        print(f"[Engine] Analysis phase...")
-        
-        rallies = self.rally_analyzer.analyze_v3(video_events)
-        
-        # 后续裁剪逻辑 (VideoCutter)
-        if rallies and self.generate_video:
-            cutter = VideoCutter(self.video_path, self.output_dir)
-            clips_data = [(r.start_time, r.end_time) for r in rallies]
-            cutter.cut_and_merge(clips_data, "highlights.mp4")
-            
-        print(f"Complete. Total Time: {time.time() - start_time_total:.2f}s.")
+    # ---------------- 阶段二：生成 ----------------
+    def generate(self, segments: List[Tuple[float, float]], separate_clips: Optional[bool] = None,
+                 merge_clips: Optional[bool] = None):
+        """
+        根据给定的片段列表([(start, end), ...])剪辑生成视频。
+        :param segments: 片段列表；可来自 analyze() 的全部回合，也可来自用户在 GUI 中勾选的子集
+        :param separate_clips: 是否为每个片段生成独立文件；None 表示沿用实例参数
+        :param merge_clips: 是否合并为高光视频；None 表示沿用实例参数
+        """
+        separate_clips = self.separate_clips if separate_clips is None else separate_clips
+        merge_clips = self.merge_clips if merge_clips is None else merge_clips
+
+        if not segments:
+            self._log("[Engine] No segments to generate.")
+            return
+
+        self._stage("生成视频")
+        cutter = VideoCutter(self.video_path, self.output_dir)
+
+        # 为每个回合生成独立的视频文件
+        if separate_clips:
+            self._log("[Engine] Generating separate clip files for each rally...")
+            cutter.cut_separate_clips(segments, output_prefix="rally")
+            self._log(f"  Generated {len(segments)} separate clip files.")
+
+        # 合并为高光视频 (显式要求合并，或未指定分离时的默认行为)
+        if merge_clips:
+            self._log("[Engine] Merging all rallies into highlights video...")
+            cutter.cut_and_merge(segments, "highlights.mp4")
+        elif not separate_clips:
+            self._log("[Engine] Generating highlights video...")
+            cutter.cut_and_merge(segments, "highlights.mp4")
+
+    # ---------------- 完整流水线 ----------------
+    def run(self):
+        """完整流水线：分析 + 生成，供 CLI 使用。"""
+        start_time_total = time.time()
+        rallies = self.analyze()
+        segments = [(r.start_time, r.end_time) for r in rallies]
+        if self.generate_video and segments:
+            self.generate(segments)
+        self._log(f"Complete. Time: {time.time() - start_time_total:.2f}s.")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Badminton Video Auto-Cutter")
@@ -276,8 +316,8 @@ if __name__ == "__main__":
     if not os.path.exists(args.video_path):
         print(f"Error: Video file not found: {args.video_path}")
     else:
-        # 将输出目录改为 ./output/<输出目录名>
-        output_dir = os.path.join("./output", args.output)
+        # 输出目录: 开发环境为 <项目根>/output/<名称>，打包后为可写数据目录
+        output_dir = writable_dir("output", args.output)
         engine = BadmintonCutterEngine(
             args.video_path, 
             output_dir=output_dir, 
