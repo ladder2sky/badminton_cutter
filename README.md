@@ -5,12 +5,12 @@
 [![PyTorch 2.10](https://img.shields.io/badge/PyTorch-2.10-EE4C2C.svg)](https://pytorch.org/)
 [![Ultralytics](https://img.shields.io/badge/Ultralytics-8.4-3480J4.svg)](https://github.com/ultralytics/ultralytics)
 
-基于计算机视觉和音频分析的自动化视频剪辑系统，用于处理固定支架录制的羽毛球比赛视频。系统能够自动识别比赛中的精彩回合（Rally），并将其剪辑成连贯的高光时刻视频。
+基于计算机视觉的自动化视频剪辑系统，用于处理固定支架录制的羽毛球比赛视频。系统能够自动识别比赛中的精彩回合（Rally），并将其剪辑成连贯的高光时刻视频。
 
 ## ✨ 功能特性
 
-*   **多模态回合识别**: 融合视觉（羽毛球/运动员追踪）和听觉（击球声/欢呼声）特征，精准定位比赛回合
-*   **智能评分系统**: 基于回合时长、击球频率、音频能量等多维度特征自动评分
+*   **视觉回合识别**: 基于羽毛球轨迹与运动员位置的视觉状态机，精准定位比赛回合
+*   **智能评分系统**: 基于回合时长、视觉质量、轨迹连贯度等多维度特征自动评分
 *   **自动化剪辑**: 生成 `clips.txt` 剪辑清单，并自动合成 `highlights.mp4` 高光集锦视频
 *   **双模运行**: 支持 GPU 加速 (CUDA) 高性能模式，也提供 CPU 兼容模式
 *   **鲁棒性设计**: 内置抗干扰机制，有效处理路人遮挡、背景干扰、球出界等复杂场景
@@ -20,7 +20,7 @@
 ## 🏗️ 系统架构
 
 ```
-视频输入 → AI分析引擎(YOLOv8n+TrackNetV2+Audio) → 剪辑决策 → 视频输出
+视频输入 → AI分析引擎(YOLOv8n + TrackNetV3) → 剪辑决策 → 视频输出
 ```
 
 ### 核心模块
@@ -29,8 +29,7 @@
 |------|------|------|
 | **运动员检测** | YOLOv8-Nano | 实时检测场地上运动员位置和数量 |
 | **羽毛球追踪** | TrackNet V3 | 追踪羽毛球飞行轨迹，输出球坐标和置信度 |
-| **音频分析** | Librosa + 自定义算法 | 检测击球声和欢呼声事件 |
-| **回合决策** | 多特征融合算法 | 综合视觉和音频特征，识别精彩回合 |
+| **回合决策** | 视觉状态机 | 综合羽毛球轨迹与运动员位置特征，识别精彩回合 |
 | **视频剪辑** | MoviePy + OpenCV | 生成调试预览和高光集锦视频 |
 
 ## 🚀 快速开始
@@ -45,16 +44,13 @@ cd badminton_cutter
 pip install -r requirements.txt
 ```
 
-### 2. 下载模型权重
+### 2. 模型权重
 
-```bash
-python setup_models.py
-```
+模型权重已通过 Git LFS 包含在仓库的 `weights/` 目录中，克隆仓库后会自动拉取，无需手动下载。
 
 | 模型 | 文件路径 | 用途 |
 |------|---------|------|
 | YOLOv8-Nano | `weights/yolov8n.pt` | 运动员检测 |
-| TrackNet V1 | `weights/track.pt` | 羽毛球轨迹追踪 V1|
 | TrackNet V3 | `weights/TrackNet_best.pt` | 羽毛球轨迹追踪 V3 |
 
 
@@ -86,7 +82,6 @@ python src/core/main.py <视频路径> --max-frames 1000 --save-screenshots
 
 | 参数 | 类型 | 说明 | 默认值 |
 |------|------|------|--------|
-| `--model-version` | int | TrackNet 模型版本：`1`（音频辅助）或 `3`（纯视觉状态机） | `1` |
 | `--start-time` | time | 开始处理时间（支持多种格式，见下方说明） | `0` |
 | `--end-time` | time | 结束处理时间（不填则处理到视频末尾） | 视频末尾 |
 
@@ -135,9 +130,6 @@ python src/core/main.py video.mp4 --start-time 60 --generate-video
 # 指定时间范围: 只处理第60秒到第300秒（1分钟到5分钟之间）的内容
 python src/core/main.py video.mp4 --start-time 60 --end-time 300 --generate-video
 
-# 使用 TrackNet V3 模型
-python src/core/main.py video.mp4 --model-version 3 --gpu --generate-video
-
 # 完整功能: GPU + 自定义输出 + 截图调试 + 生成视频
 python src/core/main.py match.mp4 --gpu --generate-video --output my_result --save-screenshots
 ```
@@ -183,8 +175,7 @@ badminton_cutter/
 ├── src/
 │   ├── ai_engine/         # AI 分析引擎
 │   │   ├── player_detector.py   # YOLOv8n 运动员检测
-│   │   ├── tracknet.py          # TrackNetV2 羽毛球追踪
-│   │   └── audio_analyzer.py    # 音频分析 (击球声/欢呼声)
+│   │   └── tracknetv3.py        # TrackNetV3 羽毛球追踪
 │   ├── decision/          # 剪辑决策模块
 │   │   └── rally_analyzer.py    # 回合分析与评分
 │   ├── input/             # 视频输入与预处理
@@ -204,7 +195,6 @@ badminton_cutter/
 ├── input/                 # 输入视频目录
 ├── weights/               # 模型权重目录
 ├── requirements.txt       # Python 依赖
-├── setup_models.py        # 模型下载脚本
 └── README.md
 ```
 

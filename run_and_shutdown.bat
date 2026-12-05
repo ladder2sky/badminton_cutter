@@ -13,8 +13,7 @@ uv run python src/core/main.py "I:\movie\malaysia_open_2026_final.mp4" ^
     --start-time 10:32 ^
     --end-time 1:07:00 ^
     --output malaysia-2026-final-womens-single ^
-    --separate-clips ^
-    --model-version 3
+    --separate-clips
 
 echo.
 echo ========================================

@@ -1,9 +1,5 @@
 import sys
 import os
-# Set NUMBA_CACHE_DIR to a local directory to avoid permission errors in system directories
-os.environ['NUMBA_CACHE_DIR'] = os.path.join(os.getcwd(), '.numba_cache')
-if not os.path.exists(os.environ['NUMBA_CACHE_DIR']):
-    os.makedirs(os.environ['NUMBA_CACHE_DIR'])
 
 # Set ULTRALYTICS_CONFIG_DIR to local directory to avoid permission errors
 local_config_dir = os.path.join(os.getcwd(), '.ultralytics_config')
@@ -21,9 +17,7 @@ from typing import List, Dict
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from src.ai_engine.player_detector import PlayerDetector
-from src.ai_engine.tracknet import ShuttlecockTracker
 from src.ai_engine.tracknetv3 import ShuttlecockTrackerV3 # 导入 V3 类
-from src.ai_engine.audio_analyzer import AudioAnalyzer
 from src.decision.rally_analyzer import RallyAnalyzer
 from src.input.video_processor import VideoProcessor
 from src.output.video_cutter import VideoCutter
@@ -92,7 +86,7 @@ def parse_time(time_str):
 class BadmintonCutterEngine:
     def __init__(self, video_path, output_dir, use_gpu=False, max_frames=None, start_time=0, end_time=None,
                    camera_pos='center', skip_frames=0, generate_video=False, save_screenshots=False,
-                   model_version=1, debug=False, merge_rallies=False, separate_clips=False, merge_clips=False):
+                   debug=False, merge_rallies=False, separate_clips=False, merge_clips=False):
         self.video_path = video_path
         self.output_dir = output_dir
         self.use_gpu = use_gpu
@@ -103,7 +97,6 @@ class BadmintonCutterEngine:
         self.skip_frames = skip_frames
         self.generate_video = generate_video
         self.save_screenshots = save_screenshots
-        self.model_version = model_version
         self.debug = debug
         self.merge_rallies = merge_rallies
         self.separate_clips = separate_clips
@@ -119,32 +112,22 @@ class BadmintonCutterEngine:
 
         # 配置参数
         self.inference_size = (Settings.MODEL_INPUT_WIDTH, Settings.MODEL_INPUT_HEIGHT) # 推理分辨率
-        self.frame_interval = Settings.FRAME_INTERVAL if not use_gpu else 1 # 跳帧策略
         
         # 0. 初始化模块
         device_str = 'cuda' if use_gpu else 'cpu'
-        print(f"[Engine] Initializing modules on {device_str} using TrackNet V{model_version}...")
+        print(f"[Engine] Initializing modules on {device_str} using TrackNet V3...")
         self.processor = VideoProcessor(video_path, resize_dim=self.inference_size, 
                                         start_time=self.start_time, end_time=self.end_time)
         self.detector = PlayerDetector(device=device_str)
         
-        # 根据模型版本选择权重和加载器
-        if model_version == 3:
-            tracknet_weights = Settings.TRACKNET_V3_WEIGHTS_PATH
-            self.tracker = ShuttlecockTrackerV3(model_path=tracknet_weights, video_path=video_path, device=device_str)
-            print(f"[Engine] TrackNetV3 loaded with weights: {tracknet_weights}")
-        else:
-            tracknet_weights = Settings.TRACKNET_V1_WEIGHTS_PATH
-            self.tracker = ShuttlecockTracker(model_path=tracknet_weights, device=device_str)
-            print(f"[Engine] TrackNetV1 loaded with weights: {tracknet_weights}")
+        # 加载 TrackNet V3 权重
+        tracknet_weights = Settings.TRACKNET_V3_WEIGHTS_PATH
+        self.tracker = ShuttlecockTrackerV3(model_path=tracknet_weights, video_path=video_path, device=device_str)
+        print(f"[Engine] TrackNetV3 loaded with weights: {tracknet_weights}")
 
-        # 音频分析器 (仅在 V1 需要)
-        if model_version == 1:
-            self.audio_analyzer = AudioAnalyzer(video_path)
-        
         # 决策分析器
         self.rally_analyzer = RallyAnalyzer(config={
-            'ball_conf_threshold': Settings.DETECTION_CONFIDENCE_THRESHOLD if model_version == 3 else Settings.TRACKNET_V1_CONFIDENCE_THRESHOLD,
+            'ball_conf_threshold': Settings.DETECTION_CONFIDENCE_THRESHOLD,
             'speed_threshold': Settings.BALL_SPEED_THRESHOLD,
             'player_count_threshold': Settings.PLAYER_COUNT_THRESHOLD,
             'max_rally_duration': Settings.MAX_RALLY_DURATION,
@@ -156,15 +139,9 @@ class BadmintonCutterEngine:
     def run(self):
         start_time_total = time.time()
         
-        # 1. 音频分析 (可选)
-        hit_events, cheer_events = [], []
-        if self.model_version == 1:
-            print("[Engine] Analyzing audio events for V1...")
-            hit_events = self.audio_analyzer.detect_hits()
-            cheer_events = self.audio_analyzer.detect_cheers()
-            
+        # 1. 调试写入器初始化
         if self.debug:
-            self.rally_analyzer.initialize_debug_writer(os.path.join(self.output_dir, "debug_frames.csv"), hit_events)
+            self.rally_analyzer.initialize_debug_writer(os.path.join(self.output_dir, "debug_frames.csv"))
         
         # 2. 视频分析 (使用已有的 frame_gen 逻辑)
         frame_gen = self.processor.get_frame_generator()
@@ -186,12 +163,7 @@ class BadmintonCutterEngine:
                     break
 
                 # --- 核心推理逻辑 ---
-                if self.model_version == 3:
-                    ball_pos, ball_conf, ball_speed = self.tracker.predict(small_frame)
-                else:
-                    # V1 只有 2 个返回值
-                    ball_pos, ball_conf = self.tracker.predict(small_frame)
-                    ball_speed = 0.0 # 手动补 0
+                ball_pos, ball_conf, ball_speed = self.tracker.predict(small_frame)
                 
                 # 球员检测
                 raw_detections = self.detector.detect(small_frame)
@@ -233,16 +205,10 @@ class BadmintonCutterEngine:
         self.processor.release()
         
         # 3. 综合决策
-        print(f"[Engine] Analyzing rallies using V{self.model_version} logic...")
-
-        if self.model_version == 3:
-            # V3 逻辑：以视觉状态机为主，音频作为打分或边界辅助
-            rallies = self.rally_analyzer.analyze_v3(video_events, fps=fps)
-        else:
-            # V1 逻辑：保留原始的 analyze 方法，该方法强依赖 hit_events
-            rallies = self.rally_analyzer.analyze(hit_events, video_events, cheer_events)
+        print(f"[Engine] Analyzing rallies using V3 logic...")
+        rallies = self.rally_analyzer.analyze_v3(video_events, fps=fps)
         
-        print(f"\n[Result] Self-inspection (TrackNet V{self.model_version}):")
+        print(f"\n[Result] Self-inspection (TrackNet V3):")
         for i, rally in enumerate(rallies):
             print(f"Rally #{i+1} | {rally.start_time:.2f}s - {rally.end_time:.2f}s | Score: {rally.score:.2f}")
 
@@ -273,14 +239,10 @@ class BadmintonCutterEngine:
         else:
             print(f"Complete. Time: {total_time:.2f}s.")
 
-    def process_results(self, video_events, hit_events, cheer_events, start_time_total, preview_path):
+    def process_results(self, video_events, start_time_total):
         print(f"[Engine] Analysis phase...")
         
-        # 根据模型版本选择分析算法
-        if self.model_version == 3:
-            rallies = self.rally_analyzer.analyze_v3(video_events)
-        else:
-            rallies = self.rally_analyzer.analyze(hit_events, video_events, cheer_events)
+        rallies = self.rally_analyzer.analyze_v3(video_events)
         
         # 后续裁剪逻辑 (VideoCutter)
         if rallies and self.generate_video:
@@ -295,7 +257,6 @@ if __name__ == "__main__":
     parser.add_argument("video_path", type=str, help="Path to the input video file")
     parser.add_argument("--output", type=str, default="output", help="Directory to save outputs")
     parser.add_argument("--gpu", action="store_true", help="Enable GPU acceleration")
-    parser.add_argument("--model-version", type=int, default=1, choices=[1, 3], help="TrackNet version (1 or 3)")
     parser.add_argument("--preview", action="store_true", default=True, help="Generate debug preview video")
     parser.add_argument("--max-frames", type=int, default=None, help="Max frames to process")
     parser.add_argument("--skip-frames", type=int, default=0, help="Skip frames at start")
@@ -328,7 +289,6 @@ if __name__ == "__main__":
             skip_frames=args.skip_frames,
             generate_video=args.generate_video,
             save_screenshots=args.save_screenshots,
-            model_version=args.model_version,
             debug=args.debug,
             separate_clips=args.separate_clips,
             merge_clips=args.merge_clips
