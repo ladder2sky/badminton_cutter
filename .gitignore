@@ -7,6 +7,8 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+/dist_updated/
+/build_updated/
 *.spec.bak
 
 # Virtual Environment
@@ -24,6 +26,7 @@ env/
 # Project output (root directory only)
 /output/
 /output_*/
+gui_params.json
 debug_frames.csv
 debug_screenshots/
 *.log

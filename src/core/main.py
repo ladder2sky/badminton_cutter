@@ -85,7 +85,7 @@ def parse_time(time_str):
 class BadmintonCutterEngine:
     def __init__(self, video_path, output_dir, use_gpu=False, max_frames=None, start_time=0, end_time=None,
                    camera_pos='center', skip_frames=0, generate_video=False, save_screenshots=False,
-                   debug=False, merge_rallies=False, separate_clips=False, merge_clips=False,
+                   debug=False, separate_clips=False, merge_clips=False,
                    log_callback: Optional[Callable[[str], None]] = None,
                    progress_callback: Optional[Callable[[int, int], None]] = None,
                    stage_callback: Optional[Callable[[str], None]] = None):
@@ -105,7 +105,6 @@ class BadmintonCutterEngine:
         self.generate_video = generate_video
         self.save_screenshots = save_screenshots
         self.debug = debug
-        self.merge_rallies = merge_rallies
         self.separate_clips = separate_clips
         self.merge_clips = merge_clips
         
@@ -132,16 +131,8 @@ class BadmintonCutterEngine:
         self.tracker = ShuttlecockTrackerV3(model_path=tracknet_weights, video_path=video_path, device=device_str)
         self._log(f"[Engine] TrackNetV3 loaded with weights: {tracknet_weights}")
 
-        # 决策分析器
-        self.rally_analyzer = RallyAnalyzer(config={
-            'ball_conf_threshold': Settings.DETECTION_CONFIDENCE_THRESHOLD,
-            'speed_threshold': Settings.BALL_SPEED_THRESHOLD,
-            'player_count_threshold': Settings.PLAYER_COUNT_THRESHOLD,
-            'max_rally_duration': Settings.MAX_RALLY_DURATION,
-            'min_rally_duration': Settings.MIN_RALLY_DURATION,
-            'rally_gap_threshold': Settings.RALLY_GAP_THRESHOLD,
-            'merge_rallies': merge_rallies
-        })
+        # 决策分析器（状态机阈值统一由 config/settings.py 提供）
+        self.rally_analyzer = RallyAnalyzer()
 
     # ---------------- 回调辅助 ----------------
     def _log(self, message: str):

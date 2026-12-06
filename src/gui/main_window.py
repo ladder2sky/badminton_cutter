@@ -2,22 +2,32 @@
 ===============================================================================
 主窗口
 ===============================================================================
-组装参数面板、回合列表、导出面板、日志与进度条，并把耗时的分析与生成放到
+组装参数面板、片段清单、生成控制、日志与进度条，并把耗时的分析与生成放到
 后台线程执行。
+
+工作流：
+  第一步：填参数 -> 点「生成回合视频」-> 分析视频并把每个回合剪成短视频，
+         自动填充到下方片段清单。
+  第二步（可独立使用）：在片段清单中勾选/排序/试看 -> 勾选要生成的产物
+         （高光视频 / kdenlive 项目）-> 点「开始生成」。
 ===============================================================================
 """
+import json
 import os
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
                                QPushButton, QProgressBar, QLabel, QMessageBox,
-                               QSplitter, QTableWidget, QTableWidgetItem)
-from PySide6.QtWidgets import QAbstractItemView
+                               QCheckBox, QComboBox, QFileDialog)
 
-from src.gui.widgets.param_panel import ParamPanel
+from config.paths import writable_dir
+from src.gui.widgets.param_panel import ParamPanel, PARAMS_FILE
 from src.gui.widgets.log_panel import LogPanel
-from src.gui.widgets.export_panel import ExportPanel
+from src.gui.widgets.clip_list_panel import ClipListPanel
 from src.gui.worker import AnalyzeWorker, GenerationWorker
+
+AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".flac")
+AUDIO_FILTER = "音频文件 (*.mp3 *.wav *.m4a *.aac *.flac);;所有文件 (*.*)"
 
 
 class MainWindow(QMainWindow):
@@ -26,70 +36,93 @@ class MainWindow(QMainWindow):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("羽毛球视频剪辑助手")
-        self.resize(1100, 760)
+        self.resize(1100, 780)
         self._worker = None
         self._gen_worker = None
         self._rallies = []
+        self._clip_paths = []
 
         central = QWidget()
         root = QVBoxLayout(central)
 
-        # 参数面板
+        # ---------- 第一步：参数面板 ----------
         self.param_panel = ParamPanel()
         root.addWidget(self.param_panel)
 
-        # 回合选择工具条
-        sel_row = QHBoxLayout()
-        sel_row.addWidget(QLabel("回合选择"))
-        self.select_all_btn = QPushButton("全选")
-        self.select_none_btn = QPushButton("全不选")
-        self.select_all_btn.clicked.connect(lambda: self._set_all_checked(True))
-        self.select_none_btn.clicked.connect(lambda: self._set_all_checked(False))
-        sel_row.addWidget(self.select_all_btn)
-        sel_row.addWidget(self.select_none_btn)
-        sel_row.addStretch(1)
-        root.addLayout(sel_row)
+        # ---------- 第一步按钮：生成回合视频（位于参数区与清单区之间） ----------
+        analyze_row = QHBoxLayout()
+        analyze_row.addStretch(1)
+        self.analyze_btn = QPushButton("生成回合视频")
+        self.analyze_btn.setToolTip("分析视频并把每个回合剪成短视频，自动填充到下方清单")
+        self.analyze_btn.clicked.connect(self._on_analyze)
+        analyze_row.addWidget(self.analyze_btn)
+        root.addLayout(analyze_row)
 
-        # 回合列表(分析结果)，第2列为勾选框
-        self.rally_table = QTableWidget(0, 5)
-        self.rally_table.setHorizontalHeaderLabels(["#", "选择", "开始(s)", "结束(s)", "评分"])
-        self.rally_table.horizontalHeader().setStretchLastSection(True)
-        self.rally_table.verticalHeader().setVisible(False)
-        self.rally_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        # ---------- 第二步：片段清单 ----------
+        self.clip_panel = ClipListPanel()
+        root.addWidget(self.clip_panel, 3)
 
-        # 日志
+        # ---------- 生成控制行 ----------
+        gen_row = QHBoxLayout()
+        self.highlights_check = QCheckBox("生成高光视频")
+        self.highlights_check.setToolTip("把勾选的片段按顺序拼接为 highlights.mp4（使用原始音频）")
+        self.kdenlive_check = QCheckBox("生成 kdenlive 项目")
+        self.kdenlive_check.setToolTip("为勾选片段生成 csv/ 与 scripts/<项目名>.kdenlive")
+        self.kdenlive_check.toggled.connect(self._on_kdenlive_toggled)
+
+        # BGM 选择（仅在勾选 kdenlive 时显示）：下拉框列出内置 BGM，省略号按钮浏览其他文件
+        self.bgm_label = QLabel("BGM")
+        self.bgm_combo = QComboBox()
+        self.bgm_combo.setMinimumWidth(220)
+        self.bgm_combo.addItem("（请选择或浏览 BGM）", "")
+        bgm_btn = QPushButton("…")
+        bgm_btn.setFixedWidth(30)
+        bgm_btn.setToolTip("浏览其他 BGM 音频文件")
+        bgm_btn.clicked.connect(self._browse_bgm)
+        self.bgm_btn = bgm_btn
+
+        self.start_gen_btn = QPushButton("开始生成")
+        self.start_gen_btn.clicked.connect(self._on_generate)
+
+        gen_row.addWidget(self.highlights_check)
+        gen_row.addWidget(self.kdenlive_check)
+        gen_row.addWidget(self.bgm_label)
+        gen_row.addWidget(self.bgm_combo)
+        gen_row.addWidget(bgm_btn)
+        gen_row.addStretch(1)
+        gen_row.addWidget(self.start_gen_btn)
+        root.addLayout(gen_row)
+
+        self._set_bgm_visible(False)
+        # 勾选框始终可点；仅「开始生成」按钮依据是否有片段来启用
+        self.highlights_check.setEnabled(True)
+        self.kdenlive_check.setEnabled(True)
+        self._update_start_btn_enabled()
+
+        # ---------- 日志 ----------
         self.log_panel = LogPanel()
+        root.addWidget(self.log_panel, 2)
 
-        splitter = QSplitter(Qt.Horizontal)
-        splitter.addWidget(self.rally_table)
-        splitter.addWidget(self.log_panel)
-        splitter.setSizes([520, 560])
-        root.addWidget(splitter, 1)
-
-        # 导出面板(BGM + 生成按钮)
-        self.export_panel = ExportPanel()
-        self.export_panel.highlights_btn.clicked.connect(lambda: self._on_generate(True, False))
-        self.export_panel.kdenlive_btn.clicked.connect(lambda: self._on_generate(False, True))
-        root.addWidget(self.export_panel)
-        self._set_generate_enabled(False)
-
-        # 底部：状态 + 进度 + 分析按钮
+        # ---------- 底部：状态 + 进度 ----------
         bottom = QHBoxLayout()
         self.status_label = QLabel("就绪")
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
-        self.analyze_btn = QPushButton("开始分析")
-        self.analyze_btn.clicked.connect(self._on_analyze)
         bottom.addWidget(self.status_label)
         bottom.addWidget(self.progress_bar, 1)
-        bottom.addWidget(self.analyze_btn)
         root.addLayout(bottom)
 
         self.setCentralWidget(central)
         self.statusBar().showMessage("就绪")
 
-    # ---------------- 阶段一：分析 ----------------
+        # 恢复持久化状态（参数 + 片段清单）
+        self._load_state()
+        self._refresh_bgm_list()
+        # 加载持久化片段后刷新生成按钮状态
+        self._update_start_btn_enabled()
+
+    # ---------------- 第一步：分析并生成回合短视频 ----------------
     def _on_analyze(self):
         if self._worker and self._worker.isRunning():
             return
@@ -98,9 +131,8 @@ class MainWindow(QMainWindow):
         if params is None:
             return
 
-        self.rally_table.setRowCount(0)
         self._rallies = []
-        self._set_generate_enabled(False)
+        self._clip_paths = []
         self.log_panel.clear()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
@@ -123,8 +155,9 @@ class MainWindow(QMainWindow):
         if not os.path.exists(values["video_path"]):
             QMessageBox.warning(self, "提示", "视频文件不存在。")
             return None
-        if not values["output_name"]:
-            values["output_name"] = os.path.splitext(os.path.basename(values["video_path"]))[0]
+        if not values["output_dir"]:
+            stem = os.path.splitext(os.path.basename(values["video_path"]))[0]
+            values["output_dir"] = os.path.join(writable_dir("output"), stem)
 
         return values
 
@@ -137,30 +170,85 @@ class MainWindow(QMainWindow):
         self.status_label.setText(name)
         self.statusBar().showMessage(f"阶段：{name}")
 
-    def _on_analyze_done(self, rallies):
-        self._rallies = list(rallies)
+    def _on_analyze_done(self, result):
+        self._rallies = list(result.get("rallies", []))
+        self._clip_paths = [p for p in result.get("clip_paths", []) if p]
+        # 先清空再填充（用户确认的行为），再恢复界面（使生成按钮依据填充后的清单启用）
+        if self._clip_paths:
+            self.clip_panel.set_clips(self._clip_paths)
         self._set_running(False)
-        self._fill_rally_table(rallies)
-        self.status_label.setText(f"分析完成：{len(rallies)} 个回合")
+        self.status_label.setText(f"分析完成：{len(self._rallies)} 个回合")
         self.progress_bar.setValue(self.progress_bar.maximum())
 
-    # ---------------- 阶段二：生成 ----------------
-    def _on_generate(self, do_highlights: bool, do_kdenlive: bool):
+    # ---------------- 第二步：生成高光 / kdenlive ----------------
+    def _on_kdenlive_toggled(self, checked: bool):
+        self._set_bgm_visible(checked)
+        if checked:
+            self._refresh_bgm_list()
+
+    def _set_bgm_visible(self, visible: bool):
+        self.bgm_label.setVisible(visible)
+        self.bgm_combo.setVisible(visible)
+        self.bgm_btn.setVisible(visible)
+
+    def _refresh_bgm_list(self):
+        """同时扫描可写目录与内置资源目录的 BGM。"""
+        from config.paths import resource_path, writable_dir as _wd
+        search_dirs = [_wd("output", "bgm"), resource_path("output", "bgm")]
+        current = self.bgm_combo.currentData()
+        self.bgm_combo.clear()
+        self.bgm_combo.addItem("（请选择或浏览 BGM）", "")
+        seen = set()
+        for d in search_dirs:
+            if not os.path.isdir(d):
+                continue
+            for name in sorted(os.listdir(d)):
+                path = os.path.abspath(os.path.join(d, name))
+                if name.lower().endswith(AUDIO_EXTS) and path not in seen:
+                    seen.add(path)
+                    self.bgm_combo.addItem(name, path)
+        if current:
+            idx = self.bgm_combo.findData(current)
+            if idx >= 0:
+                self.bgm_combo.setCurrentIndex(idx)
+
+    def _browse_bgm(self):
+        path, _ = QFileDialog.getOpenFileName(self, "选择 BGM 音频", "", AUDIO_FILTER)
+        if path:
+            idx = self.bgm_combo.findData(path)
+            if idx < 0:
+                self.bgm_combo.addItem(os.path.basename(path), path)
+                idx = self.bgm_combo.count() - 1
+            self.bgm_combo.setCurrentIndex(idx)
+
+    def _bgm_path(self) -> str:
+        return self.bgm_combo.currentData() or ""
+
+    def _on_generate(self):
         if self._gen_worker and self._gen_worker.isRunning():
             return
 
-        segments = self._collect_selected_segments()
-        if not segments:
-            QMessageBox.warning(self, "提示", "请至少勾选一个回合。")
+        do_highlights = self.highlights_check.isChecked()
+        do_kdenlive = self.kdenlive_check.isChecked()
+        if not do_highlights and not do_kdenlive:
+            QMessageBox.warning(self, "提示", "请至少勾选一个生成项（高光视频 / kdenlive 项目）。")
             return
 
-        bgm_path = self.export_panel.bgm_path() if do_kdenlive else ""
+        clip_paths = self.clip_panel.get_selected_clips()
+        if not clip_paths:
+            QMessageBox.warning(self, "提示", "请至少勾选一个片段。")
+            return
+
+        bgm_path = self._bgm_path() if do_kdenlive else ""
         if do_kdenlive and not bgm_path:
             QMessageBox.warning(self, "提示", "生成 kdenlive 项目需要先选择 BGM。")
             return
 
         params = self.param_panel.get_values()
-        output_name = params["output_name"] or os.path.splitext(os.path.basename(params["video_path"]))[0]
+        output_dir = params["output_dir"] or os.path.join(
+            writable_dir("output"),
+            os.path.splitext(os.path.basename(params["video_path"]))[0])
+        project_name = os.path.basename(os.path.normpath(output_dir))
 
         self.log_panel.clear()
         self.progress_bar.setRange(0, 0)  # 忙碌指示
@@ -169,12 +257,12 @@ class MainWindow(QMainWindow):
 
         gen_params = {
             "video_path": params["video_path"],
-            "output_name": output_name,
-            "segments": segments,
+            "output_dir": output_dir,
+            "clip_paths": clip_paths,
             "do_highlights": do_highlights,
             "do_kdenlive": do_kdenlive,
             "bgm_path": bgm_path,
-            "project_name": output_name,
+            "project_name": project_name,
         }
         self._gen_worker = GenerationWorker(gen_params)
         self._gen_worker.log.connect(self.log_panel.append_log)
@@ -182,21 +270,6 @@ class MainWindow(QMainWindow):
         self._gen_worker.finished_ok.connect(self._on_generate_done)
         self._gen_worker.failed.connect(self._on_failed)
         self._gen_worker.start()
-
-    def _collect_selected_segments(self):
-        segments = []
-        for i, rally in enumerate(self._rallies):
-            item = self.rally_table.item(i, 1)
-            if item is not None and item.checkState() == Qt.Checked:
-                segments.append((rally.start_time, rally.end_time))
-        return segments
-
-    def _set_all_checked(self, checked: bool):
-        state = Qt.Checked if checked else Qt.Unchecked
-        for i in range(self.rally_table.rowCount()):
-            item = self.rally_table.item(i, 1)
-            if item is not None:
-                item.setCheckState(state)
 
     def _on_generate_done(self, results):
         self._set_running(False)
@@ -220,24 +293,48 @@ class MainWindow(QMainWindow):
     def _set_running(self, running: bool):
         self.analyze_btn.setEnabled(not running)
         self.param_panel.setEnabled(not running)
-        self.export_panel.setEnabled(not running)
+        self.clip_panel.setEnabled(not running)
+        # 勾选框在运行期间也禁用，避免中途改动
+        self.highlights_check.setEnabled(not running)
+        self.kdenlive_check.setEnabled(not running)
         if not running:
-            self._set_generate_enabled(bool(self._rallies))
+            self._update_start_btn_enabled()
+        else:
+            self.start_gen_btn.setEnabled(False)
 
-    def _set_generate_enabled(self, enabled: bool):
-        self.export_panel.highlights_btn.setEnabled(enabled)
-        self.export_panel.kdenlive_btn.setEnabled(enabled)
+    def _update_start_btn_enabled(self):
+        """开始生成按钮：清单非空时启用。"""
+        self.start_gen_btn.setEnabled(self.clip_panel.clip_count() > 0)
 
-    def _fill_rally_table(self, rallies):
-        self.rally_table.setRowCount(len(rallies))
-        for i, rally in enumerate(rallies):
-            self.rally_table.setItem(i, 0, QTableWidgetItem(str(i + 1)))
+    # ---------------- 持久化：参数 + 片段清单一起存 ----------------
+    def _load_state(self):
+        if not os.path.isfile(PARAMS_FILE):
+            return
+        try:
+            with open(PARAMS_FILE, "r", encoding="utf-8") as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            return
+        if not isinstance(state, dict):
+            return
+        self.param_panel.apply_state(state)
+        self.clip_panel.apply_state(state.get("clip_list", []))
+        if state.get("do_highlights"):
+            self.highlights_check.setChecked(True)
+        if state.get("do_kdenlive"):
+            self.kdenlive_check.setChecked(True)
 
-            check_item = QTableWidgetItem()
-            check_item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-            check_item.setCheckState(Qt.Checked)
-            self.rally_table.setItem(i, 1, check_item)
+    def _save_state(self):
+        state = self.param_panel.to_state()
+        state["clip_list"] = self.clip_panel.to_state()
+        state["do_highlights"] = self.highlights_check.isChecked()
+        state["do_kdenlive"] = self.kdenlive_check.isChecked()
+        try:
+            with open(PARAMS_FILE, "w", encoding="utf-8") as f:
+                json.dump(state, f, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
 
-            self.rally_table.setItem(i, 2, QTableWidgetItem(f"{rally.start_time:.2f}"))
-            self.rally_table.setItem(i, 3, QTableWidgetItem(f"{rally.end_time:.2f}"))
-            self.rally_table.setItem(i, 4, QTableWidgetItem(f"{rally.score:.2f}"))
+    def closeEvent(self, event):
+        self._save_state()
+        super().closeEvent(event)

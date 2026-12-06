@@ -12,10 +12,7 @@ class RallyAnalyzer:
     """
     负责综合视觉信息，判定回合 (Rally) 的开始与结束。
     """
-    def __init__(self, config):
-        self.config = config
-        self.min_rally_duration = 3.0 # 最小回合时长
-        self.max_serve_interval = 5.0 # 发球准备最大间隔
+    def __init__(self):
         self.debug_file = None
 
         # 状态定义，专为V3设计
@@ -25,7 +22,6 @@ class RallyAnalyzer:
 
         self.current_state = self.STATE_IDLE
         self.player_still_frames = 0
-        self.buffer_size = 30 # 假设30FPS，对应1秒缓冲区
 
     def _check_ball_lost(self, video_events, current_index, duration=30):
         """

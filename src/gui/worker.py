@@ -15,12 +15,12 @@ from PySide6.QtCore import QThread, Signal
 
 
 class AnalyzeWorker(QThread):
-    """执行视频分析(阶段一)，完成后返回回合列表。"""
+    """执行视频分析(阶段一)，完成后返回回合列表与其对应的短视频路径。"""
 
     log = Signal(str)            # 日志行
     progress = Signal(int, int)  # (已处理帧数, 总帧数)
     stage = Signal(str)          # 当前阶段名
-    finished_ok = Signal(list)   # 分析完成，携带回合(ClipSegment)列表
+    finished_ok = Signal(object) # 分析完成，携带 {"rallies": [...], "clip_paths": [...]}
     failed = Signal(str)         # 出错，携带错误信息
 
     def __init__(self, params: dict, parent=None):
@@ -33,14 +33,19 @@ class AnalyzeWorker(QThread):
             # 与引擎同源的时间解析；在此处(子线程)导入，避免拖慢窗口启动
             from src.core.main import parse_time
             from src.core.engine_adapter import BadmintonPipeline
+            from config.settings import Settings
 
             p = self.params
+            # 应用界面调参：在构造引擎前写回 Settings 类属性，全局覆盖本次运行
+            for key, value in (p.get("analyze_params") or {}).items():
+                setattr(Settings, key, value)
+
             start_time = parse_time(p["start_time"]) if p["start_time"] else 0.0
             end_time = parse_time(p["end_time"]) if p["end_time"] else None
             max_frames = int(p["max_frames"]) if p["max_frames"] else None
 
             self.pipeline = BadmintonPipeline(
-                p["video_path"], p["output_name"],
+                p["video_path"], p["output_dir"],
                 use_gpu=p["use_gpu"],
                 start_time=start_time,
                 end_time=end_time,
@@ -52,7 +57,7 @@ class AnalyzeWorker(QThread):
                 stage_callback=self.stage.emit,
             )
             rallies = self.pipeline.analyze()
-            self.finished_ok.emit(rallies)
+            self.finished_ok.emit({"rallies": rallies, "clip_paths": list(self.pipeline.clip_paths)})
         except Exception as exc:  # 兜底：任何异常都回传，避免线程静默崩溃
             self.log.emit(traceback.format_exc())
             self.failed.emit(str(exc))
@@ -77,17 +82,17 @@ class GenerationWorker(QThread):
             p = self.params
             # 仅用于路径解析与导出，构造很轻(引擎惰性加载)，无需重新加载模型
             pipe = BadmintonPipeline(
-                p["video_path"], p["output_name"],
+                p["video_path"], p["output_dir"],
                 log_callback=self.log.emit,
                 stage_callback=self.stage.emit,
             )
 
             results = {}
             if p.get("do_highlights"):
-                results["highlights"] = pipe.generate_highlights(p["segments"])
+                results["highlights"] = pipe.generate_highlights(p["clip_paths"])
             if p.get("do_kdenlive"):
                 results["kdenlive"] = pipe.generate_kdenlive_project(
-                    p["segments"], p["bgm_path"], p["project_name"])
+                    p["clip_paths"], p["bgm_path"], p["project_name"])
             self.finished_ok.emit(results)
         except Exception as exc:  # 兜底：任何异常都回传，避免线程静默崩溃
             self.log.emit(traceback.format_exc())

@@ -1,6 +1,8 @@
 import os
 import subprocess
 from typing import List, Tuple
+
+from src.utils.process_utils import run_hidden
 try:
     # 兼容 MoviePy 1.x
     from moviepy import VideoFileClip, concatenate_videoclips
@@ -45,7 +47,7 @@ class VideoCutter:
     def _check_ffmpeg(self):
         """检查系统是否安装了 ffmpeg"""
         try:
-            subprocess.run(["ffmpeg", "-version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+            run_hidden(["ffmpeg", "-version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
             return True
         except (subprocess.CalledProcessError, FileNotFoundError):
             return False
@@ -81,7 +83,7 @@ class VideoCutter:
                     "-c:a", "aac",
                     temp_filename
                 ]
-                subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                run_hidden(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 temp_files.append(temp_filename)
                 print(f"[VideoCutter] Processed clip {i+1}/{len(segments)}")
 
@@ -103,7 +105,7 @@ class VideoCutter:
                 "-c", "copy", # 已经编码过的片段可以直接 copy
                 output_path
             ]
-            subprocess.run(cmd_concat, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            run_hidden(cmd_concat, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         finally:
             # 清理临时文件
@@ -156,7 +158,7 @@ class VideoCutter:
             "-c:a", "aac",
             output_path
         ]
-        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        run_hidden(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def _cut_single_clip_moviepy(self, start: float, end: float, output_path: str):
         """使用 moviepy 切割单个片段"""
@@ -186,5 +188,63 @@ class VideoCutter:
         finally:
             if 'video' in locals():
                 video.close()
+            for clip in clips:
+                clip.close()
+
+    def merge_clips(self, clip_paths: List[str], output_filename="highlights.mp4"):
+        """
+        把已有的片段文件按给定顺序拼接为一个视频，返回输出文件路径。
+        优先使用 ffmpeg concat demuxer 无损拼接(片段已是同一编码)，失败时回退到 moviepy。
+        """
+        paths = [p for p in (clip_paths or []) if p and os.path.isfile(p)]
+        if not paths:
+            print("[VideoCutter] No clips provided.")
+            return ""
+
+        final_output_path = os.path.join(self.output_dir, output_filename)
+
+        if self._check_ffmpeg():
+            print("[VideoCutter] Using ffmpeg to concatenate clips...")
+            try:
+                self._concat_with_ffmpeg(paths, final_output_path)
+                print(f"[VideoCutter] Successfully saved to {final_output_path}")
+                return final_output_path
+            except Exception as e:
+                print(f"[VideoCutter] FFmpeg concat failed: {e}. Falling back to moviepy...")
+
+        print("[VideoCutter] Using moviepy to concatenate clips...")
+        self._concat_with_moviepy(paths, final_output_path)
+        print(f"[VideoCutter] Successfully saved to {final_output_path}")
+        return final_output_path
+
+    def _concat_with_ffmpeg(self, clip_paths, output_path):
+        """使用 ffmpeg concat demuxer 直接拼接(stream copy，无损且快速)。"""
+        list_path = os.path.join(self.output_dir, "concat_list.txt")
+        try:
+            with open(list_path, "w", encoding="utf-8") as f:
+                for p in clip_paths:
+                    f.write(f"file '{os.path.abspath(p).replace(os.sep, '/')}'\n")
+            cmd = [
+                "ffmpeg", "-y",
+                "-f", "concat",
+                "-safe", "0",
+                "-i", list_path,
+                "-c", "copy",
+                output_path
+            ]
+            run_hidden(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        finally:
+            if os.path.exists(list_path):
+                os.remove(list_path)
+
+    def _concat_with_moviepy(self, clip_paths, output_path):
+        """使用 moviepy 拼接(重新编码，作为 ffmpeg 不可用时的回退)。"""
+        clips = []
+        try:
+            for p in clip_paths:
+                clips.append(VideoFileClip(p))
+            final_clip = concatenate_videoclips(clips)
+            final_clip.write_videofile(output_path, codec="libx264", audio_codec="aac")
+        finally:
             for clip in clips:
                 clip.close()
